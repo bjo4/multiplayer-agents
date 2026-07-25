@@ -1,0 +1,23 @@
+apiVersion: agent-platform.io/v1alpha1
+kind: Agent
+metadata:
+  name: research-report
+  version: 0.2.0
+runtime:
+  image: multiplayer-agent-platform/research-report-agent:local
+  command: []
+  user: "10001:10001"
+  timeoutSeconds: 900
+  resources:
+    cpus: 0.5
+    memoryMB: 256
+    pidsLimit: 64
+models: []
+mcpServers: []
+skills: []
+secrets: []
+network:
+  egressAllow: []
+collaboration:
+  allowIntervention: true
+  allowHandoff: true

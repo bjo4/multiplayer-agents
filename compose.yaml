@@ -1,0 +1,129 @@
+name: multiplayer-agent-platform
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: agent_platform
+      POSTGRES_USER: agent_platform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_platform -d agent_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [control]
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["--jetstream", "--store_dir=/data", "--http_port=8222"]
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [control]
+
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-agent-platform}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-development-only}
+    volumes:
+      - object-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [control]
+
+  control-plane:
+    build:
+      context: .
+      target: control-plane
+    environment:
+      ADDRESS: :8080
+      DATABASE_URL: postgres://agent_platform:${POSTGRES_PASSWORD:-local-development-only}@postgres:5432/agent_platform?sslmode=disable
+      NATS_URL: nats://nats:4222
+      WORKER_TOKEN: ${WORKER_TOKEN:-development-worker-token}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      MIGRATIONS_DIR: /app/migrations
+      OBJECT_STORE_ENDPOINT: minio:9000
+      OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:-agent-platform}
+      OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
+      OBJECT_STORE_BUCKET: agent-platform
+      OBJECT_STORE_SECURE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [control, runtime]
+
+  runtime-worker:
+    build:
+      context: .
+      target: runtime-worker
+    environment:
+      CONTROL_PLANE_URL: http://control-plane:8080
+      AGENT_CONTROL_URL: ws://control-plane:8080
+      WORKER_TOKEN: ${WORKER_TOKEN:-development-worker-token}
+      RUNNER_ID: ${RUNNER_ID:-local-docker}
+      RUNTIME_NETWORK: agent-platform-runtime
+      MAX_CONCURRENT_SESSIONS: ${MAX_CONCURRENT_SESSIONS:-4}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [control]
+
+  web:
+    build:
+      context: web
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [control]
+
+  research-report-agent:
+    image: multiplayer-agent-platform/research-report-agent:local
+    build:
+      context: .
+      dockerfile: examples/research-report-agent/Dockerfile
+    entrypoint: ["/bin/true"]
+    profiles: ["sample"]
+
+volumes:
+  postgres-data:
+  nats-data:
+  object-data:
+
+networks:
+  control:
+  runtime:
+    name: agent-platform-runtime
+    internal: true

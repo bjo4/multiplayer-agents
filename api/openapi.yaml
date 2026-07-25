@@ -1,0 +1,205 @@
+openapi: 3.1.0
+info:
+  title: Multiplayer Agent Platform API
+  version: 0.2.0
+  license:
+    name: Apache-2.0
+paths:
+  /api/v1/bootstrap:
+    post:
+      summary: Create the first installation administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200": { description: Authenticated user session }
+        "409": { description: Installation already bootstrapped }
+  /api/v1/auth/login:
+    post:
+      summary: Create an authenticated browser session
+      responses:
+        "200": { description: Authenticated }
+        "401": { description: Invalid credentials }
+  /api/v1/organizations:
+    get:
+      summary: List organizations visible to the current user
+      responses:
+        "200": { description: Organization list }
+    post:
+      summary: Create an organization
+      responses:
+        "201": { description: Organization created }
+  /api/v1/organizations/{organizationId}/secrets:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List secret metadata; values are never returned
+      responses:
+        "200": { description: Secret metadata list }
+    post:
+      summary: Encrypt and store an organization secret
+      responses:
+        "201": { description: Secret metadata }
+  /api/v1/organizations/{organizationId}/model-providers:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List OpenAI-compatible model providers
+      responses:
+        "200": { description: Provider list }
+    post:
+      summary: Register a provider backed by an organization secret
+      responses:
+        "201": { description: Provider registered }
+  /api/v1/model-providers/{providerId}/models:
+    parameters:
+      - in: path
+        name: providerId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Discover models through the provider's authenticated /models route
+      responses:
+        "200": { description: Provider model catalog }
+        "502": { description: Provider unavailable or returned an invalid catalog }
+  /api/v1/organizations/{organizationId}/mcp-servers:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List registered MCP servers
+      responses:
+        "200": { description: MCP Server list }
+    post:
+      summary: Register MCP transport metadata
+      responses:
+        "201": { description: MCP Server registered }
+  /api/v1/organizations/{organizationId}/skills:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List immutable Skill versions
+      responses:
+        "200": { description: Skill list }
+    post:
+      summary: Publish an immutable Skill version
+      responses:
+        "201": { description: Skill published }
+  /api/v1/organizations/{organizationId}/workspaces/{workspaceId}/agents:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/WorkspaceId"
+    get:
+      summary: List immutable agent versions
+      responses:
+        "200": { description: Agent version list }
+    post:
+      summary: Publish an immutable Agent Manifest
+      responses:
+        "201": { description: Agent version published }
+  /api/v1/organizations/{organizationId}/workspaces/{workspaceId}/sessions:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+      - $ref: "#/components/parameters/WorkspaceId"
+    get:
+      summary: List sessions
+      responses:
+        "200": { description: Session list }
+    post:
+      summary: Start an agent session
+      responses:
+        "201":
+          description: Session queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+  /api/v1/sessions/{sessionId}/events:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+      - in: query
+        name: afterSequence
+        schema: { type: integer, minimum: 0 }
+    get:
+      summary: Replay events as JSON or subscribe with text/event-stream
+      responses:
+        "200": { description: Event replay or SSE stream }
+  /api/v1/sessions/{sessionId}/commands:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      summary: Pause, resume, cancel, or add an instruction
+      responses:
+        "202": { description: Command accepted }
+        "409": { description: Session version conflict }
+  /api/v1/sessions/{sessionId}/models:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: List effective Manifest defaults and Session model overrides
+      responses:
+        "200": { description: Effective model selections }
+  /api/v1/sessions/{sessionId}/models/{binding}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+      - in: path
+        name: binding
+        required: true
+        schema: { type: string }
+    post:
+      summary: Switch an active Session binding to another Provider and model
+      responses:
+        "200": { description: Model selection changed }
+        "409": { description: Session is terminal }
+  /api/v1/artifacts/{artifactId}/content:
+    parameters:
+      - in: path
+        name: artifactId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Download persisted artifact content
+      responses:
+        "200": { description: Artifact content }
+components:
+  securitySchemes:
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: agent_platform_session
+  parameters:
+    OrganizationId:
+      in: path
+      name: organizationId
+      required: true
+      schema: { type: string, format: uuid }
+    WorkspaceId:
+      in: path
+      name: workspaceId
+      required: true
+      schema: { type: string, format: uuid }
+    SessionId:
+      in: path
+      name: sessionId
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 12 }
+    Session:
+      type: object
+      required: [id, state, version, input]
+      properties:
+        id: { type: string, format: uuid }
+        state:
+          enum: [queued, provisioning, running, pausing, paused, waiting_approval, cancelling, succeeded, failed, cancelled]
+        version: { type: integer }
+        input: { type: object, additionalProperties: true }
+security:
+  - browserSession: []

@@ -1,0 +1,10 @@
+.git
+.env
+bin
+coverage
+web/node_modules
+web/dist
+sdk/python/.venv
+**/__pycache__
+*.log
+

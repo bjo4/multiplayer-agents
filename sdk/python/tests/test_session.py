@@ -1,0 +1,124 @@
+import asyncio
+import json
+
+from agent_platform import Session
+import agent_platform.session as session_module
+
+
+def test_environment(monkeypatch):
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://example.test/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "session")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_INPUT", json.dumps({"topic": "MCP"}))
+
+    session = Session.from_environment()
+
+    assert session.id == "session"
+    assert session.input == {"topic": "MCP"}
+
+
+def test_model_gateway_url(monkeypatch):
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://control.test/agent/v1/sessions/s/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_MODEL_URL", "http://control.test/agent/v1/sessions/s/models")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "s")
+
+    session = Session.from_environment()
+
+    assert session._gateway_model_url("primary") == (
+        "http://control.test/agent/v1/sessions/s/models/primary/chat/completions"
+    )
+
+
+class FakeConnection:
+    def __init__(self, disconnect_message: bool = False):
+        self.disconnect_message = disconnect_message
+        self.incoming = asyncio.Queue()
+        self.sent = []
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self.incoming.get()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def send(self, frame):
+        message = json.loads(frame)
+        self.sent.append(message)
+        if message["kind"] == "command_ack":
+            return
+        if message["type"] == "agent.message.created" and self.disconnect_message:
+            self.disconnect_message = False
+            await self.incoming.put(ConnectionError("connection dropped before ack"))
+            return
+        await self.incoming.put(
+            json.dumps(
+                {
+                    "kind": "ack",
+                    "clientEventId": message["clientEventId"],
+                    "event": {"eventId": message["clientEventId"]},
+                }
+            )
+        )
+
+    async def close(self):
+        return None
+
+
+async def test_unacknowledged_event_is_resent_after_reconnect(monkeypatch):
+    first = FakeConnection(disconnect_message=True)
+    second = FakeConnection()
+    connections = [first, second]
+
+    async def fake_connect(*_args, **_kwargs):
+        return connections.pop(0)
+
+    monkeypatch.setattr(session_module, "connect", fake_connect)
+    session = Session("ws://control.test/connect", "token", "session")
+    await session.connect()
+    result = await session.message("survive reconnect")
+    await session.close()
+
+    first_message = next(
+        item for item in first.sent if item["type"] == "agent.message.created"
+    )
+    second_message = next(
+        item for item in second.sent if item["type"] == "agent.message.created"
+    )
+    assert first_message["clientEventId"] == second_message["clientEventId"]
+    assert result["eventId"] == first_message["clientEventId"]
+
+
+async def test_next_command_acknowledges_durable_delivery(monkeypatch):
+    connection = FakeConnection()
+
+    async def fake_connect(*_args, **_kwargs):
+        return connection
+
+    monkeypatch.setattr(session_module, "connect", fake_connect)
+    session = Session("ws://control.test/connect", "token", "session")
+    await session.connect()
+    await connection.incoming.put(
+        json.dumps(
+            {
+                "kind": "command",
+                "command": {
+                    "id": "command-1",
+                    "type": "instruction",
+                    "payload": {"content": "continue"},
+                    "actor": {"type": "user", "id": "user"},
+                },
+            }
+        )
+    )
+    command = await session.next_command(timeout=1)
+    await session.close()
+
+    assert command.id == "command-1"
+    assert any(
+        item == {"kind": "command_ack", "commandId": "command-1"}
+        for item in connection.sent
+    )

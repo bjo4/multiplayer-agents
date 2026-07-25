@@ -1,0 +1,285 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/worker"
+)
+
+type settings struct {
+	ControlPlaneURL string
+	AgentControlURL string
+	WorkerToken     string
+	WorkerID        string
+	RunnerID        string
+	RuntimeNetwork  string
+	DockerBinary    string
+	PollInterval    time.Duration
+	HeartbeatEvery  time.Duration
+	LeaseSeconds    int
+	MaxConcurrent   int
+}
+
+func loadSettings() settings {
+	concurrent, _ := strconv.Atoi(env("MAX_CONCURRENT_SESSIONS", "4"))
+	if concurrent <= 0 {
+		concurrent = 1
+	}
+	return settings{
+		ControlPlaneURL: env("CONTROL_PLANE_URL", "http://localhost:8080"),
+		AgentControlURL: env("AGENT_CONTROL_URL", "ws://host.docker.internal:8080"),
+		WorkerToken:     env("WORKER_TOKEN", "development-worker-token"),
+		WorkerID:        env("WORKER_ID", "worker-"+uuid.NewString()),
+		RunnerID:        env("RUNNER_ID", "local-docker"),
+		RuntimeNetwork:  env("RUNTIME_NETWORK", "agent-platform-runtime"),
+		DockerBinary:    env("DOCKER_BINARY", "docker"),
+		PollInterval:    2 * time.Second,
+		HeartbeatEvery:  5 * time.Second,
+		LeaseSeconds:    20,
+		MaxConcurrent:   concurrent,
+	}
+}
+
+func env(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	cfg := loadSettings()
+	client := worker.NewClient(cfg.ControlPlaneURL, cfg.WorkerToken)
+	runtime := worker.Docker{
+		Binary: cfg.DockerBinary, RuntimeNetwork: cfg.RuntimeNetwork, ControlURL: cfg.AgentControlURL,
+		InitImage: env("RUNTIME_INIT_IMAGE", "alpine:3.22"),
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	semaphore := make(chan struct{}, cfg.MaxConcurrent)
+	log.Info("runtime worker started", "workerId", cfg.WorkerID, "runnerId", cfg.RunnerID, "maxConcurrent", cfg.MaxConcurrent)
+	go heartbeat(ctx, log, client, cfg)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if len(semaphore) == cap(semaphore) {
+			time.Sleep(cfg.PollInterval)
+			continue
+		}
+		job, err := client.Recover(ctx, cfg.WorkerID, cfg.RunnerID, cfg.LeaseSeconds)
+		if errors.Is(err, worker.ErrNoJob) {
+			job, err = client.Claim(ctx, cfg.WorkerID, cfg.RunnerID, cfg.LeaseSeconds)
+		}
+		if errors.Is(err, worker.ErrNoJob) {
+			time.Sleep(cfg.PollInterval)
+			continue
+		}
+		if err != nil {
+			log.Warn("claim runtime job", "error", err)
+			time.Sleep(cfg.PollInterval)
+			continue
+		}
+		semaphore <- struct{}{}
+		go func() {
+			defer func() { <-semaphore }()
+			if job.Recovered {
+				recoverJob(ctx, log, client, runtime, cfg, job)
+			} else {
+				runJob(ctx, log, client, runtime, cfg, job)
+			}
+		}()
+	}
+}
+
+func heartbeat(ctx context.Context, log *slog.Logger, client *worker.Client, cfg settings) {
+	ticker := time.NewTicker(cfg.HeartbeatEvery)
+	defer ticker.Stop()
+	for {
+		if err := client.Heartbeat(ctx, cfg.WorkerID, cfg.RunnerID, cfg.LeaseSeconds); err != nil && ctx.Err() == nil {
+			log.Warn("renew runtime leases", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob) {
+	sessionID := job.Session.ID
+	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	log = log.With("sessionId", sessionID, "agent", job.Agent.Name)
+	containerID, err := runtime.Start(ctx, job)
+	if err != nil {
+		log.Error("start agent container", "error", err)
+		_, _ = client.State(parent, sessionID, cfg.WorkerID, domain.SessionFailed, err.Error())
+		runtime.Cleanup(context.Background(), sessionID)
+		return
+	}
+	log.Info("agent container prepared", "containerId", containerID)
+	if _, err := client.State(ctx, sessionID, cfg.WorkerID, domain.SessionRunning, "Agent container prepared."); err != nil {
+		log.Error("mark session running", "error", err)
+		runtime.Cleanup(context.Background(), sessionID)
+		return
+	}
+	if err := runtime.Launch(ctx, sessionID); err != nil {
+		log.Error("launch agent container", "error", err)
+		_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, domain.SessionFailed, err.Error())
+		runtime.Cleanup(context.Background(), sessionID)
+		return
+	}
+	log.Info("agent container started", "containerId", containerID)
+	monitorJob(ctx, log, client, runtime, cfg, job, false)
+}
+
+func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob) {
+	sessionID := job.Session.ID
+	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	log = log.With("sessionId", sessionID, "agent", job.Agent.Name)
+	state, err := runtime.Inspect(ctx, sessionID)
+	if errors.Is(err, worker.ErrContainerNotFound) {
+		log.Warn("recovered session has no container; requeueing")
+		if _, requeueErr := client.Requeue(ctx, sessionID, cfg.WorkerID, "Runtime container was missing after worker recovery."); requeueErr != nil {
+			log.Error("requeue recovered session", "error", requeueErr)
+		}
+		return
+	}
+	if err != nil {
+		log.Error("inspect recovered container", "error", err)
+		return
+	}
+	log.Info("recovered agent container", "containerState", state.Status)
+	switch state.Status {
+	case "created":
+		current, getErr := client.Session(ctx, sessionID)
+		if getErr != nil {
+			log.Error("read recovered session", "error", getErr)
+			return
+		}
+		if current.State != domain.SessionRunning {
+			if _, err := client.State(ctx, sessionID, cfg.WorkerID, domain.SessionRunning, "Recovered prepared Agent container."); err != nil {
+				log.Error("mark recovered session running", "error", err)
+				return
+			}
+		}
+		if err := runtime.Launch(ctx, sessionID); err != nil {
+			log.Error("launch recovered container", "error", err)
+			return
+		}
+		monitorJob(ctx, log, client, runtime, cfg, job, false)
+	case "running":
+		monitorJob(ctx, log, client, runtime, cfg, job, false)
+	case "paused":
+		monitorJob(ctx, log, client, runtime, cfg, job, true)
+	case "exited", "dead":
+		current, getErr := client.Session(ctx, sessionID)
+		if getErr != nil || current.State.Terminal() {
+			runtime.Cleanup(context.Background(), sessionID)
+			return
+		}
+		target := domain.SessionFailed
+		message := fmt.Sprintf("Recovered Agent process had exited with code %d.", state.ExitCode)
+		if state.ExitCode == 0 && current.State == domain.SessionRunning {
+			target = domain.SessionSucceeded
+		}
+		_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, target, message)
+		runtime.Cleanup(context.Background(), sessionID)
+	default:
+		log.Error("unsupported recovered container state", "state", state.Status)
+	}
+}
+
+func monitorJob(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob, paused bool) {
+	sessionID := job.Session.ID
+	exit := make(chan struct {
+		code int
+		err  error
+	}, 1)
+	go func() {
+		code, err := runtime.Wait(ctx, sessionID)
+		exit <- struct {
+			code int
+			err  error
+		}{code, err}
+	}()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			current, err := client.Session(context.Background(), sessionID)
+			if err == nil && current.WorkerID != cfg.WorkerID {
+				log.Info("runtime ownership lost; leaving container to replacement worker")
+				return
+			}
+			_ = runtime.Stop(context.Background(), sessionID, 3)
+			if err == nil && !current.State.Terminal() {
+				_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, domain.SessionFailed, "Runtime timeout exceeded.")
+			}
+			runtime.Cleanup(context.Background(), sessionID)
+			return
+		case result := <-exit:
+			current, getErr := client.Session(context.Background(), sessionID)
+			if getErr == nil && current.WorkerID != cfg.WorkerID {
+				log.Info("runtime ownership lost; replacement worker will reconcile exit")
+				return
+			}
+			if getErr == nil && !current.State.Terminal() {
+				state := domain.SessionSucceeded
+				message := "Agent process exited successfully."
+				if result.err != nil || result.code != 0 {
+					state = domain.SessionFailed
+					message = fmt.Sprintf("Agent process exited with code %d: %v", result.code, result.err)
+				}
+				_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, state, message)
+			}
+			runtime.Cleanup(context.Background(), sessionID)
+			return
+		case <-ticker.C:
+			current, err := client.Session(ctx, sessionID)
+			if err != nil {
+				continue
+			}
+			if current.WorkerID != cfg.WorkerID {
+				log.Info("runtime ownership lost; stopping local supervision")
+				return
+			}
+			switch current.State {
+			case domain.SessionPausing:
+				if !paused && runtime.Pause(ctx, sessionID) == nil {
+					paused = true
+					_, _ = client.State(ctx, sessionID, cfg.WorkerID, domain.SessionPaused, "Agent container paused.")
+				}
+			case domain.SessionRunning:
+				if paused && runtime.Resume(ctx, sessionID) == nil {
+					paused = false
+				}
+			case domain.SessionCancelling:
+				if paused {
+					_ = runtime.Resume(ctx, sessionID)
+				}
+				_ = runtime.Stop(ctx, sessionID, 10)
+				_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, domain.SessionCancelled, "Agent container cancelled.")
+			}
+		}
+	}
+}
