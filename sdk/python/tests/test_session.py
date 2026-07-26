@@ -28,6 +28,10 @@ def test_model_gateway_url(monkeypatch):
     assert session._gateway_model_url("primary") == (
         "http://control.test/agent/v1/sessions/s/models/primary/chat/completions"
     )
+    assert session._mcp_url("server id", "search/docs") == (
+        "http://control.test/agent/v1/sessions/s/mcp/server%20id/"
+        "tools/search%2Fdocs"
+    )
 
 
 class FakeConnection:
@@ -122,3 +126,51 @@ async def test_next_command_acknowledges_durable_delivery(monkeypatch):
         item == {"kind": "command_ack", "commandId": "command-1"}
         for item in connection.sent
     )
+
+
+async def test_approval_wait_defers_unrelated_command_without_early_ack(monkeypatch):
+    connection = FakeConnection()
+
+    async def fake_connect(*_args, **_kwargs):
+        return connection
+
+    monkeypatch.setattr(session_module, "connect", fake_connect)
+    session = Session("ws://control.test/connect", "token", "session")
+    await session.connect()
+    await connection.incoming.put(
+        json.dumps(
+            {
+                "kind": "command",
+                "command": {
+                    "id": "instruction-1",
+                    "type": "instruction",
+                    "payload": {"content": "do this next"},
+                },
+            }
+        )
+    )
+    await connection.incoming.put(
+        json.dumps(
+            {
+                "kind": "command",
+                "command": {
+                    "id": "approval-1",
+                    "type": "approval.result",
+                    "payload": {
+                        "approvalId": "requested-approval",
+                        "decision": "approved",
+                    },
+                },
+            }
+        )
+    )
+
+    assert await session._wait_for_approval("requested-approval") is True
+    assert {"kind": "command_ack", "commandId": "approval-1"} in connection.sent
+    assert {"kind": "command_ack", "commandId": "instruction-1"} not in connection.sent
+
+    command = await session.next_command(timeout=1)
+    await session.close()
+
+    assert command.id == "instruction-1"
+    assert {"kind": "command_ack", "commandId": "instruction-1"} in connection.sent

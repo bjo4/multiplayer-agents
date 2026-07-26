@@ -28,6 +28,9 @@ sessions while retaining a replayable audit trail.
 - Live per-Session Provider and model switching with immutable defaults
 - Runtime leases with same-Runner Worker restart recovery
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
+- Database-backed Session commands with Agent ACK and reconnect replay
+- Streamable HTTP MCP `tools/call` execution with Manifest tool allowlists and
+  human approval gates
 
 The UI exposes Agent-authored status, plans, messages, and tool activity. It
 does not request or store hidden model chain-of-thought.
@@ -130,9 +133,7 @@ the open-source runtime.
 
 ## Current boundary
 
-The MCP registry and Manifest allow/approval policy are implemented. An MCP
-transport executor for streamable HTTP, SSE, and stdio is the next sub-phase;
-v0.2 does not yet proxy MCP tool calls. OIDC, Kubernetes scheduling, HA, and
-hosted tenant provisioning also remain future deployment milestones. User
-commands are audited but live command delivery is not yet durably replayed
-after a complete NATS/control-plane outage.
+The MCP registry, Manifest allow/approval policy, and streamable HTTP
+`tools/call` executor are implemented. SSE and stdio MCP transports remain a
+future sub-phase. OIDC, Kubernetes scheduling, HA, and hosted tenant
+provisioning also remain future deployment milestones.

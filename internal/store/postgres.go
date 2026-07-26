@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/bjo4/multiplayer-agents/internal/auth"
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Postgres struct {
@@ -339,6 +339,16 @@ func (p *Postgres) ListMCPServers(ctx context.Context, organizationID string) ([
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+func (p *Postgres) MCPServer(ctx context.Context, id string) (domain.MCPServer, error) {
+	var item domain.MCPServer
+	err := p.pool.QueryRow(ctx, `
+		SELECT id,organization_id,name,transport,endpoint,command,environment,created_by,created_at
+		FROM mcp_servers WHERE id=$1`, id).
+		Scan(&item.ID, &item.OrganizationID, &item.Name, &item.Transport,
+			&item.Endpoint, &item.Command, &item.Environment, &item.CreatedBy, &item.CreatedAt)
+	return item, mapPGError(err)
 }
 
 func (p *Postgres) CreateSkill(ctx context.Context, item domain.Skill) error {

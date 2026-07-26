@@ -42,6 +42,7 @@ type Store interface {
 	ModelProvider(context.Context, string) (domain.ModelProvider, error)
 	CreateMCPServer(context.Context, domain.MCPServer) error
 	ListMCPServers(context.Context, string) ([]domain.MCPServer, error)
+	MCPServer(context.Context, string) (domain.MCPServer, error)
 	CreateSkill(context.Context, domain.Skill) error
 	ListSkills(context.Context, string) ([]domain.Skill, error)
 

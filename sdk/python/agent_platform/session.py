@@ -4,10 +4,12 @@ import asyncio
 import json
 import os
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.error import HTTPError
+from urllib.parse import quote, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
 from websockets.asyncio.client import ClientConnection, connect
@@ -42,6 +44,7 @@ class Session:
             str, tuple[asyncio.Future[dict[str, Any]], str]
         ] = {}
         self._commands: asyncio.Queue[Command] = asyncio.Queue()
+        self._deferred_commands: deque[Command] = deque()
         self._command_ids: set[str] = set()
         self._connect_lock = asyncio.Lock()
         self._connected = asyncio.Event()
@@ -233,18 +236,47 @@ class Session:
     async def message(self, content: str, *, format: str = "markdown") -> dict[str, Any]:
         return await self.emit("agent.message.created", {"content": content, "format": format})
 
-    async def next_command(self, timeout: float | None = None) -> Command:
+    async def _take_command(self, timeout: float | None = None) -> Command:
+        if self._deferred_commands:
+            return self._deferred_commands.popleft()
         if timeout is None:
-            command = await self._commands.get()
-        else:
-            command = await asyncio.wait_for(self._commands.get(), timeout)
+            return await self._commands.get()
+        return await asyncio.wait_for(self._commands.get(), timeout)
+
+    async def _ack_command(self, command: Command) -> None:
         await self._send(
             json.dumps(
                 {"kind": "command_ack", "commandId": command.id},
                 separators=(",", ":"),
             )
         )
+
+    async def next_command(self, timeout: float | None = None) -> Command:
+        command = await self._take_command(timeout)
+        await self._ack_command(command)
         return command
+
+    def _restore_deferred(self, commands: list[Command]) -> None:
+        self._deferred_commands.extendleft(reversed(commands))
+
+    async def _wait_for_approval(
+        self,
+        approval_id: str,
+        timeout: float | None = None,
+    ) -> bool:
+        deferred: list[Command] = []
+        try:
+            while True:
+                command = await self._take_command(timeout)
+                if (
+                    command.type == "approval.result"
+                    and command.payload.get("approvalId") == approval_id
+                ):
+                    await self._ack_command(command)
+                    return command.payload.get("decision") == "approved"
+                deferred.append(command)
+        finally:
+            self._restore_deferred(deferred)
 
     async def request_approval(
         self,
@@ -264,12 +296,7 @@ class Session:
                 "context": context or {},
             },
         )
-        while True:
-            command = await self.next_command(timeout)
-            if command.type == "approval.result" and command.payload.get("approvalId") == approval_id:
-                return command.payload.get("decision") == "approved"
-            await self._commands.put(command)
-            await asyncio.sleep(0)
+        return await self._wait_for_approval(approval_id, timeout)
 
     async def artifact(
         self,
@@ -332,6 +359,76 @@ class Session:
         payload.pop("model", None)
         payload["stream"] = False
         return await asyncio.to_thread(self._model_completion_sync, binding, payload)
+
+    def _mcp_url(self, server_ref: str, tool_name: str) -> str:
+        parsed = urlparse(self.url)
+        scheme = "https" if parsed.scheme == "wss" else "http"
+        base_path = parsed.path.removesuffix("/connect")
+        path = (
+            f"{base_path}/mcp/{quote(server_ref, safe='')}"
+            f"/tools/{quote(tool_name, safe='')}"
+        )
+        return urlunparse((scheme, parsed.netloc, path, "", "", ""))
+
+    def _mcp_call_sync(
+        self,
+        server_ref: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        approval_id: str | None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"arguments": arguments}
+        if approval_id:
+            payload["approvalId"] = approval_id
+        request = Request(
+            self._mcp_url(server_ref, tool_name),
+            data=json.dumps(payload, separators=(",", ":")).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urlopen(request, timeout=90) as response:
+                return json.loads(response.read())
+        except HTTPError as error:
+            body = error.read()
+            if error.code == 428:
+                response = json.loads(body)
+                return {"_approvalRequired": response["approvalId"]}
+            raise RuntimeError(
+                f"MCP tool call failed with status {error.code}: "
+                f"{body.decode(errors='replace')}"
+            ) from error
+
+    async def mcp_tool_call(
+        self,
+        server_ref: str,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Call a Manifest-allowed MCP tool, waiting for approval when required."""
+        result = await asyncio.to_thread(
+            self._mcp_call_sync,
+            server_ref,
+            tool_name,
+            arguments or {},
+            None,
+        )
+        approval_id = result.get("_approvalRequired")
+        if not approval_id:
+            return result
+        if not await self._wait_for_approval(str(approval_id)):
+            raise PermissionError("MCP tool call was rejected.")
+        return await asyncio.to_thread(
+            self._mcp_call_sync,
+            server_ref,
+            tool_name,
+            arguments or {},
+            str(approval_id),
+        )
 
     def _upload_bytes(
         self,

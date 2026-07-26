@@ -41,10 +41,19 @@ while True:
 ```
 
 Supported control commands include `instruction`, `pause`, `resume`, `cancel`,
-`handoff`, and `approval.result`. The corresponding human action is persisted
-as a Session event before the command is published. Command delivery itself is
-currently live; durable command acknowledgement and replay is a subsequent
-protocol milestone.
+`handoff`, and `approval.result`. The corresponding human action and command
+are persisted before live publication. On every Agent connection, the control
+plane replays all unacknowledged commands in creation order.
+
+After `next_command()` removes a command from the SDK queue, the SDK sends:
+
+```json
+{"kind":"command_ack","commandId":"7a059e2a-..."}
+```
+
+The acknowledgement is idempotent and persisted. A disconnect before ACK
+causes the same command ID to be replayed; the SDK deduplicates commands already
+present in its local queue.
 
 The Python SDK automatically reconnects its WebSocket with exponential backoff.
 Events that were sent but not acknowledged remain pending and are resent with
@@ -81,6 +90,17 @@ binding declared in the immutable Agent Manifest. The control plane applies
 the current Session model selection, adds the Provider credential, and proxies
 an OpenAI-compatible non-streaming chat-completion request. Provider
 credentials are never exposed to the Agent.
+
+## MCP tool calls
+
+The Python SDK derives the MCP endpoint from `AGENT_PLATFORM_AGENT_URL`.
+Its `mcp_tool_call(server_ref, tool_name, arguments)` method calls a
+streamable HTTP MCP server bound in the immutable Agent Manifest. The control
+plane enforces the tool allowlist and returns a precondition response when
+human approval is required. The SDK waits for the matching durable
+`approval.result`, preserves unrelated commands without acknowledging them
+early, and retries only after approval. MCP credentials are not currently
+injected; SSE and stdio transports remain unsupported.
 
 Artifact and checkpoint bytes are uploaded over authenticated HTTP endpoints
 adjacent to the WebSocket URL. The Python SDK implements this protocol and

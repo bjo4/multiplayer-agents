@@ -316,6 +316,16 @@ func (m *Memory) ListMCPServers(_ context.Context, organizationID string) ([]dom
 	return result, nil
 }
 
+func (m *Memory) MCPServer(_ context.Context, id string) (domain.MCPServer, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.mcpServers[id]
+	if !ok {
+		return domain.MCPServer{}, ErrNotFound
+	}
+	return item, nil
+}
+
 func (m *Memory) CreateSkill(_ context.Context, item domain.Skill) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

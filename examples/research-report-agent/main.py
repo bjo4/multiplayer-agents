@@ -1,4 +1,5 @@
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,21 @@ async def ask_model(
 async def main() -> None:
     async with Session.from_environment() as session:
         topic = str(session.input.get("topic", "collaborative agents"))
+        mcp_test = session.input.get("mcp")
+        if isinstance(mcp_test, dict):
+            await session.status("Calling the configured MCP tool", phase="tool")
+            result = await session.mcp_tool_call(
+                str(mcp_test["serverRef"]),
+                str(mcp_test["toolName"]),
+                dict(mcp_test.get("arguments") or {}),
+            )
+            await session.message(
+                "MCP result:\n\n```json\n"
+                + json.dumps(result, indent=2, sort_keys=True)
+                + "\n```"
+            )
+            await session.complete({"mcp": True, "tool": mcp_test["toolName"]})
+            return
         history: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {

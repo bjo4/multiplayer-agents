@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/google/uuid"
 	"github.com/bjo4/multiplayer-agents/internal/auth"
 	"github.com/bjo4/multiplayer-agents/internal/broker"
 	"github.com/bjo4/multiplayer-agents/internal/config"
@@ -25,6 +23,8 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
 	"github.com/bjo4/multiplayer-agents/internal/secretbox"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
 )
 
 type contextKey string
@@ -104,6 +104,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/artifacts", s.agentArtifactUpload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/checkpoints", s.agentCheckpointUpload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/models/{binding}/chat/completions", s.agentModelCompletion)
+	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/mcp/{serverID}/tools/{toolName}", s.agentMCPToolCall)
 
 	s.mux.HandleFunc("POST /internal/v1/runtime/jobs/claim", s.workerAuth(s.claimJob))
 	s.mux.HandleFunc("POST /internal/v1/runtime/jobs/recover", s.workerAuth(s.recoverJob))
