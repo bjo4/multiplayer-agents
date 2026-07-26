@@ -32,6 +32,40 @@ paths:
       summary: Create an organization
       responses:
         "201": { description: Organization created }
+  /api/v1/organizations/{organizationId}/members:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List organization members and roles
+      responses:
+        "200": { description: Organization member list }
+  /api/v1/organizations/{organizationId}/invitations:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    post:
+      summary: Create a 72-hour organization invitation
+      responses:
+        "201": { description: Invitation and acceptance URL }
+        "403": { description: Owner or administrator role required }
+  /api/v1/invitations/{token}/accept:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        schema: { type: string }
+    post:
+      summary: Accept an organization invitation and create a user account
+      security: []
+      responses:
+        "200": { description: Authenticated user and organization }
+  /api/v1/organizations/{organizationId}/audit:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List recent organization audit records
+      responses:
+        "200": { description: Audit record list }
+        "403": { description: Owner or administrator role required }
   /api/v1/organizations/{organizationId}/secrets:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -133,6 +167,15 @@ paths:
       responses:
         "202": { description: Command accepted }
         "409": { description: Session version conflict }
+  /api/v1/sessions/{sessionId}/handoff:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      summary: Transfer Session control to another organization member
+      responses:
+        "200": { description: Controller transferred }
+        "403": { description: Handoff forbidden by role or Agent Manifest }
+        "409": { description: Session version conflict }
   /api/v1/sessions/{sessionId}/models:
     parameters:
       - $ref: "#/components/parameters/SessionId"
@@ -162,6 +205,23 @@ paths:
       summary: Download persisted artifact content
       responses:
         "200": { description: Artifact content }
+  /api/v1/sessions/{sessionId}/checkpoints:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: List persisted Session checkpoints
+      responses:
+        "200": { description: Checkpoint list }
+  /api/v1/checkpoints/{checkpointId}/content:
+    parameters:
+      - in: path
+        name: checkpointId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Download persisted checkpoint content
+      responses:
+        "200": { description: Checkpoint content }
 components:
   securitySchemes:
     browserSession:

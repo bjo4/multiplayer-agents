@@ -40,6 +40,7 @@ type Memory struct {
 	providers     map[string]domain.ModelProvider
 	mcpServers    map[string]domain.MCPServer
 	skills        map[string]domain.Skill
+	audit         []domain.AuditEntry
 }
 
 func NewMemory() *Memory {
@@ -157,6 +158,33 @@ func (m *Memory) OrganizationRole(_ context.Context, organizationID, userID stri
 		return "", ErrForbidden
 	}
 	return membership.Role, nil
+}
+
+func (m *Memory) ListOrganizationMembers(_ context.Context, organizationID string) ([]domain.OrganizationMember, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var result []domain.OrganizationMember
+	for _, membership := range m.memberships {
+		if membership.OrganizationID != organizationID {
+			continue
+		}
+		for _, record := range m.users {
+			if record.User.ID == membership.UserID {
+				result = append(result, domain.OrganizationMember{
+					UserID: record.User.ID, Email: record.User.Email, Name: record.User.Name,
+					Role: membership.Role, CreatedAt: record.User.CreatedAt,
+				})
+				break
+			}
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Role == result[j].Role {
+			return result[i].Name < result[j].Name
+		}
+		return result[i].Role < result[j].Role
+	})
+	return result, nil
 }
 
 func (m *Memory) CreateInvitation(_ context.Context, invitation domain.Invitation, tokenHash string) error {
@@ -758,6 +786,55 @@ func (m *Memory) Checkpoint(_ context.Context, id string) (domain.Checkpoint, er
 	return checkpoint, nil
 }
 
-func (m *Memory) RecordAudit(context.Context, string, string, string, string, json.RawMessage) error {
+func (m *Memory) ListCheckpoints(_ context.Context, sessionID string) ([]domain.Checkpoint, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var result []domain.Checkpoint
+	for _, checkpoint := range m.checkpoints {
+		if checkpoint.SessionID == sessionID {
+			result = append(result, checkpoint)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
+	return result, nil
+}
+
+func (m *Memory) RecordAudit(_ context.Context, orgID, actorID, action, target string, metadata json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	targetType, targetID := target, ""
+	if parts := strings.SplitN(target, ":", 2); len(parts) == 2 {
+		targetType, targetID = parts[0], parts[1]
+	}
+	if len(metadata) == 0 {
+		metadata = json.RawMessage(`{}`)
+	}
+	var actorName string
+	for _, record := range m.users {
+		if record.User.ID == actorID {
+			actorName = record.User.Name
+			break
+		}
+	}
+	m.audit = append(m.audit, domain.AuditEntry{
+		ID: int64(len(m.audit) + 1), OrganizationID: orgID, ActorID: actorID,
+		ActorName: actorName, Action: action, TargetType: targetType, TargetID: targetID,
+		Metadata: append(json.RawMessage(nil), metadata...), OccurredAt: time.Now().UTC(),
+	})
 	return nil
+}
+
+func (m *Memory) ListAudit(_ context.Context, organizationID string, limit int) ([]domain.AuditEntry, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	result := make([]domain.AuditEntry, 0, limit)
+	for index := len(m.audit) - 1; index >= 0 && len(result) < limit; index-- {
+		if m.audit[index].OrganizationID == organizationID {
+			result = append(result, m.audit[index])
+		}
+	}
+	return result, nil
 }

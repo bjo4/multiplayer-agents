@@ -4,9 +4,12 @@ import {
   AgentManifest,
   AgentVersion,
   APIError,
+  AuditEntry,
+  Checkpoint,
   MCPServer,
   ModelProvider,
   Organization,
+  OrganizationMember,
   ProviderModel,
   SecretMetadata,
   Session,
@@ -136,6 +139,66 @@ function Auth({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
           <button className="text-button" onClick={() => { clear(); setMode(mode === "login" ? "bootstrap" : "login"); }}>
             {mode === "login" ? "Set up a new installation" : "This installation is already configured"}
           </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function AcceptInvitation({
+  token,
+  onAccepted,
+}: {
+  token: string;
+  onAccepted: (user: User) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const { error, clear, capture } = useAsyncError();
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    clear();
+    setBusy(true);
+    const data = new FormData(event.currentTarget);
+    try {
+      const response = await api.acceptInvitation(token, {
+        name: String(data.get("name")),
+        email: String(data.get("email")),
+        password: String(data.get("password")),
+      });
+      window.history.replaceState({}, "", "/");
+      onAccepted(response.user);
+    } catch (value) {
+      capture(value);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-shell">
+      <section className="auth-story">
+        <div className="brand-mark">M</div>
+        <p className="eyebrow">TEAM INVITATION</p>
+        <h1>Join the shared Agent workspace.</h1>
+        <p className="lede">Create your account to observe, steer, and approve collaborative sessions.</p>
+      </section>
+      <section className="auth-panel">
+        <div className="auth-card">
+          <p className="eyebrow">ACCEPT INVITATION</p>
+          <h2>Create your account</h2>
+          <form onSubmit={submit}>
+            <label>Display name<input name="name" required autoComplete="name" /></label>
+            <label>Email<input name="email" required type="email" autoComplete="email" /></label>
+            <label>
+              Password
+              <input name="password" required minLength={12} type="password" autoComplete="new-password" />
+            </label>
+            {error && <div className="error-banner">{error}</div>}
+            <button className="primary wide" disabled={busy}>
+              {busy ? "Joining…" : "Accept invitation"}
+            </button>
+          </form>
         </div>
       </section>
     </main>
@@ -357,14 +420,24 @@ function SessionModelControl({ session }: { session: Session }) {
 function SessionView({
   sessionId,
   onBack,
+  currentUserId,
+  organizationRole,
+  agentVersions,
 }: {
   sessionId: string;
   onBack: () => void;
+  currentUserId: string;
+  organizationRole?: Organization["role"];
+  agentVersions: AgentVersion[];
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [instruction, setInstruction] = useState("");
   const [connected, setConnected] = useState(false);
+  const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
+  const [handoffTarget, setHandoffTarget] = useState("");
+  const [handoffBusy, setHandoffBusy] = useState(false);
   const { error, capture } = useAsyncError();
 
   const refreshSession = useCallback(async () => {
@@ -400,6 +473,21 @@ function SessionView({
     return () => stream.close();
   }, [sessionId, refreshSession]);
 
+  useEffect(() => {
+    if (!session) return;
+    void Promise.all([
+      api.organizationMembers(session.organizationId),
+      api.checkpoints(session.id),
+    ]).then(([memberResult, checkpointResult]) => {
+      const nextMembers = memberResult.items ?? [];
+      setMembers(nextMembers);
+      setCheckpoints(checkpointResult.items ?? []);
+      setHandoffTarget((current) =>
+        current || nextMembers.find((item) => item.userId !== session.controllerUserId)?.userId || "",
+      );
+    }).catch(capture);
+  }, [session?.id, session?.organizationId, session?.controllerUserId]);
+
   async function command(type: string, payload: Record<string, unknown> = {}) {
     if (!session) return;
     try {
@@ -426,6 +514,9 @@ function SessionView({
 
   if (!session) return <div className="loading-screen">Loading session…</div>;
   const terminal = ["succeeded", "failed", "cancelled"].includes(session.state);
+  const handoffAllowed =
+    agentVersions.find((item) => item.id === session.agentVersionId)
+      ?.manifest.collaboration.allowHandoff ?? false;
   const resolvedApprovals = new Set(
     events
       .filter((event) => event.type === "approval.resolved")
@@ -489,6 +580,54 @@ function SessionView({
               {!terminal && <button className="danger" onClick={() => command("cancel")}>Cancel</button>}
             </div>
           </div>
+          {members.length > 1 && handoffAllowed && (
+            <div className="rail-card">
+              <p className="eyebrow">CONTROLLER HANDOFF</p>
+              <p className="muted compact">Transfer control to another organization member.</p>
+              <select
+                className="wide"
+                value={handoffTarget}
+                disabled={
+                  terminal || handoffBusy ||
+                  (session.controllerUserId !== currentUserId &&
+                    organizationRole !== "owner" && organizationRole !== "admin")
+                }
+                onChange={(event) => setHandoffTarget(event.target.value)}
+              >
+                <option value="">Select member</option>
+                {members
+                  .filter((member) => member.userId !== session.controllerUserId)
+                  .map((member) => (
+                    <option key={member.userId} value={member.userId}>
+                      {member.name} · {member.role}
+                    </option>
+                  ))}
+              </select>
+              <button
+                className="secondary wide rail-action"
+                disabled={
+                  terminal || handoffBusy || !handoffTarget ||
+                  (session.controllerUserId !== currentUserId &&
+                    organizationRole !== "owner" && organizationRole !== "admin")
+                }
+                onClick={async () => {
+                  setHandoffBusy(true);
+                  try {
+                    const response = await api.handoff(session.id, handoffTarget, session.version);
+                    setSession(response.session);
+                    setHandoffTarget("");
+                  } catch (value) {
+                    capture(value);
+                    await refreshSession();
+                  } finally {
+                    setHandoffBusy(false);
+                  }
+                }}
+              >
+                {handoffBusy ? "Transferring…" : "Transfer control"}
+              </button>
+            </div>
+          )}
           <div className="rail-card">
             <p className="eyebrow">ADD INSTRUCTION</p>
             <textarea
@@ -518,6 +657,17 @@ function SessionView({
               <dt>Events</dt><dd>{events.length}</dd>
             </dl>
           </div>
+          {checkpoints.length > 0 && (
+            <div className="rail-card checkpoint-list">
+              <p className="eyebrow">CHECKPOINTS</p>
+              {checkpoints.map((checkpoint) => (
+                <a key={checkpoint.id} href={`/api/v1/checkpoints/${checkpoint.id}/content`}>
+                  <strong>{checkpoint.format}</strong>
+                  <small>{new Date(checkpoint.createdAt).toLocaleString()} · {checkpoint.id.slice(0, 8)}</small>
+                </a>
+              ))}
+            </div>
+          )}
           {error && <div className="error-banner">{error}</div>}
         </aside>
       </div>
@@ -966,7 +1116,217 @@ function AgentRegistrationModal({
   );
 }
 
+function AgentsPage({
+  agents,
+  onRegister,
+}: {
+  agents: AgentVersion[];
+  onRegister: () => void;
+}) {
+  return (
+    <section className="management-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">IMMUTABLE REGISTRY</p>
+          <h1>Agent versions</h1>
+          <p className="muted">Inspect runtime policy and publish new immutable versions.</p>
+        </div>
+        <button className="primary" onClick={onRegister}>Register agent</button>
+      </div>
+      {agents.length === 0 ? (
+        <EmptyState title="No Agent versions" message="Publish an Agent Manifest to start a Session." />
+      ) : (
+        <div className="agent-card-grid">
+          {agents.map((agent) => (
+            <article className="agent-card" key={agent.id}>
+              <div className="agent-card-heading">
+                <div><strong>{agent.name}</strong><span>{agent.version}</span></div>
+                <code>{agent.digest.slice(0, 12)}</code>
+              </div>
+              <dl>
+                <dt>Image</dt><dd>{agent.manifest.runtime.image}</dd>
+                <dt>Resources</dt>
+                <dd>
+                  {agent.manifest.runtime.resources.cpus} CPU · {agent.manifest.runtime.resources.memoryMB} MB ·
+                  {" "}{agent.manifest.runtime.resources.pidsLimit} PIDs
+                </dd>
+                <dt>Models</dt><dd>{agent.manifest.models?.length ?? 0}</dd>
+                <dt>MCP</dt><dd>{agent.manifest.mcpServers?.length ?? 0}</dd>
+                <dt>Skills</dt><dd>{agent.manifest.skills?.length ?? 0}</dd>
+                <dt>Secrets</dt><dd>{agent.manifest.secrets?.length ?? 0}</dd>
+              </dl>
+              <div className="policy-chips">
+                <span>{agent.manifest.collaboration.allowIntervention ? "Intervention" : "No intervention"}</span>
+                <span>{agent.manifest.collaboration.allowHandoff ? "Handoff" : "No handoff"}</span>
+              </div>
+              <details>
+                <summary>View Manifest JSON</summary>
+                <pre>{JSON.stringify(agent.manifest, null, 2)}</pre>
+              </details>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TeamPage({
+  organization,
+}: {
+  organization: Organization;
+}) {
+  const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [inviteUrl, setInviteUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const { error, clear, capture } = useAsyncError();
+  const canInvite = organization.role === "owner" || organization.role === "admin";
+
+  const refresh = useCallback(async () => {
+    try {
+      const response = await api.organizationMembers(organization.id);
+      setMembers(response.items ?? []);
+    } catch (value) {
+      capture(value);
+    }
+  }, [organization.id]);
+
+  useEffect(() => void refresh(), [refresh]);
+
+  return (
+    <section className="management-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">ORGANIZATION ACCESS</p>
+          <h1>Team</h1>
+          <p className="muted">Invite collaborators and see who can control shared Sessions.</p>
+        </div>
+      </div>
+      <div className="team-layout">
+        <section className="management-card">
+          <div className="section-heading compact-heading">
+            <h3>Members</h3><button className="text-button" onClick={() => void refresh()}>Refresh</button>
+          </div>
+          <div className="member-list">
+            {members.map((member) => (
+              <div key={member.userId}>
+                <span className="avatar">{member.name.slice(0, 1).toUpperCase()}</span>
+                <span><strong>{member.name}</strong><small>{member.email}</small></span>
+                <span className="role-badge">{member.role}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+        <section className="management-card">
+          <p className="eyebrow">INVITE MEMBER</p>
+          <h3>Create a 72-hour invitation</h3>
+          {!canInvite ? (
+            <p className="muted">Only owners and administrators can create invitations.</p>
+          ) : (
+            <form onSubmit={async (event) => {
+              event.preventDefault();
+              clear();
+              setBusy(true);
+              setCopied(false);
+              const data = new FormData(event.currentTarget);
+              try {
+                const response = await api.invite(
+                  organization.id,
+                  String(data.get("email")),
+                  String(data.get("role")),
+                );
+                setInviteUrl(response.acceptUrl);
+                event.currentTarget.reset();
+              } catch (value) {
+                capture(value);
+              } finally {
+                setBusy(false);
+              }
+            }}>
+              <input name="email" required type="email" placeholder="teammate@example.com" />
+              <select name="role" defaultValue="member">
+                <option value="admin">Administrator</option>
+                <option value="member">Member</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <button className="primary wide" disabled={busy}>{busy ? "Creating…" : "Create invitation"}</button>
+            </form>
+          )}
+          {inviteUrl && (
+            <div className="invite-result">
+              <label>Invitation URL<input readOnly value={inviteUrl} /></label>
+              <button className="secondary wide" onClick={async () => {
+                await navigator.clipboard.writeText(inviteUrl);
+                setCopied(true);
+              }}>{copied ? "Copied" : "Copy invitation URL"}</button>
+            </div>
+          )}
+          {error && <div className="error-banner">{error}</div>}
+        </section>
+      </div>
+    </section>
+  );
+}
+
+function AuditPage({ organization }: { organization: Organization }) {
+  const [items, setItems] = useState<AuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const { error, capture } = useAsyncError();
+  const canView = organization.role === "owner" || organization.role === "admin";
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await api.audit(organization.id);
+      setItems(response.items ?? []);
+    } catch (value) {
+      capture(value);
+    } finally {
+      setLoading(false);
+    }
+  }, [organization.id]);
+
+  useEffect(() => {
+    if (canView) void refresh();
+    else setLoading(false);
+  }, [canView, refresh]);
+
+  return (
+    <section className="management-page">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">SECURITY HISTORY</p>
+          <h1>Audit log</h1>
+          <p className="muted">Administrative changes recorded by the control plane.</p>
+        </div>
+        {canView && <button className="secondary" onClick={() => void refresh()}>Refresh</button>}
+      </div>
+      {!canView ? (
+        <EmptyState title="Administrator access required" message="Audit records are visible to organization owners and administrators." />
+      ) : loading ? (
+        <div className="loading-inline">Loading audit records…</div>
+      ) : items.length === 0 ? (
+        <EmptyState title="No audit records" message="Administrative actions will appear here." />
+      ) : (
+        <div className="audit-table">
+          {items.map((item) => (
+            <article key={item.id}>
+              <time>{new Date(item.occurredAt).toLocaleString()}</time>
+              <div><strong>{item.action}</strong><small>{item.targetType} · {item.targetId.slice(0, 12)}</small></div>
+              <span>{item.actorName || item.actorId.slice(0, 8)}</span>
+              <details><summary>Metadata</summary><pre>{JSON.stringify(item.metadata, null, 2)}</pre></details>
+            </article>
+          ))}
+        </div>
+      )}
+      {error && <div className="error-banner">{error}</div>}
+    </section>
+  );
+}
+
 function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
+  const [view, setView] = useState<"sessions" | "agents" | "team" | "audit">("sessions");
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [organizationId, setOrganizationId] = useState("");
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -1028,7 +1388,15 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
   );
 
   if (selectedSession) {
-    return <SessionView sessionId={selectedSession} onBack={() => { setSelectedSession(""); void refreshWorkspace(); }} />;
+    return (
+      <SessionView
+        sessionId={selectedSession}
+        currentUserId={user.id}
+        organizationRole={organization?.role}
+        agentVersions={agents}
+        onBack={() => { setSelectedSession(""); void refreshWorkspace(); }}
+      />
+    );
   }
 
   return (
@@ -1036,10 +1404,11 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
       <aside className="sidebar">
         <div className="brand-row"><div className="brand-mark small">M</div><strong>Multiplayer</strong></div>
         <nav>
-          <button className="nav-item active"><span>◇</span> Sessions</button>
-          <button className="nav-item"><span>⬡</span> Agents <em>{agents.length}</em></button>
+          <button className={`nav-item ${view === "sessions" ? "active" : ""}`} onClick={() => setView("sessions")}><span>◇</span> Sessions</button>
+          <button className={`nav-item ${view === "agents" ? "active" : ""}`} onClick={() => setView("agents")}><span>⬡</span> Agents <em>{agents.length}</em></button>
+          <button className={`nav-item ${view === "team" ? "active" : ""}`} onClick={() => setView("team")}><span>◎</span> Team</button>
           <button className="nav-item" onClick={() => setShowExtensions(true)}><span>+</span> Extensions</button>
-          <button className="nav-item"><span>◌</span> Audit log</button>
+          <button className={`nav-item ${view === "audit" ? "active" : ""}`} onClick={() => setView("audit")}><span>◌</span> Audit log</button>
         </nav>
         <div className="sidebar-bottom">
           <div className="user-card">
@@ -1064,7 +1433,9 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
           </div>
           <div className="top-actions">
             <span className="runtime-health"><i /> Runtime connected</span>
-            <button className="secondary" onClick={() => setShowManifest(true)}>Register agent</button>
+            {(view === "sessions" || view === "agents") && (
+              <button className="secondary" onClick={() => setShowManifest(true)}>Register agent</button>
+            )}
           </div>
         </header>
 
@@ -1089,6 +1460,12 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
               setWorkspaceId(created.id);
             }} />}
           />
+        ) : view === "agents" ? (
+          <AgentsPage agents={agents} onRegister={() => setShowManifest(true)} />
+        ) : view === "team" && organization ? (
+          <TeamPage organization={organization} />
+        ) : view === "audit" && organization ? (
+          <AuditPage organization={organization} />
         ) : (
           <>
             <section className="hero-row">
@@ -1183,9 +1560,13 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
 
 function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
+  const invitationToken = new URLSearchParams(window.location.search).get("token");
   useEffect(() => {
     void api.me().then((response) => setUser(response.user)).catch(() => setUser(null));
   }, []);
+  if (invitationToken && window.location.pathname === "/accept-invitation") {
+    return <AcceptInvitation token={invitationToken} onAccepted={setUser} />;
+  }
   if (user === undefined) return <div className="loading-screen"><div className="brand-mark">M</div>Loading workspace…</div>;
   if (!user) return <Auth onAuthenticated={setUser} />;
   return <Dashboard user={user} onLogout={async () => { await api.logout(); setUser(null); }} />;

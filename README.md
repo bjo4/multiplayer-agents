@@ -18,6 +18,8 @@ sessions while retaining a replayable audit trail.
 - NATS live fan-out with PostgreSQL event replay
 - Human pause, resume, cancellation, instruction, approval, and handoff APIs
 - React multiplayer workspace
+- Agent version catalog, organization Team, and administrator Audit pages
+- 72-hour invitation links with a browser-based account acceptance flow
 - Python Agent Protocol SDK
 - Persistent MinIO/S3-compatible Artifact and Checkpoint uploads
 - Local account bootstrap and organization invitation links
@@ -29,6 +31,7 @@ sessions while retaining a replayable audit trail.
 - Runtime leases with same-Runner Worker restart recovery
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay
+- Controller handoff UI plus persisted Checkpoint listing and downloads
 - Streamable HTTP MCP `tools/call` execution with Manifest tool allowlists and
   human approval gates
 

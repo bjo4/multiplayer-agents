@@ -153,6 +153,30 @@ func (p *Postgres) OrganizationRole(ctx context.Context, organizationID, userID 
 	return role, mapPGError(err)
 }
 
+func (p *Postgres) ListOrganizationMembers(ctx context.Context, organizationID string) ([]domain.OrganizationMember, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT u.id,u.email,u.name,m.role,u.created_at
+		FROM memberships m
+		JOIN users u ON u.id=m.user_id
+		WHERE m.organization_id=$1
+		ORDER BY CASE m.role
+			WHEN 'owner' THEN 1 WHEN 'admin' THEN 2 WHEN 'member' THEN 3 ELSE 4 END,
+			u.name,u.email`, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.OrganizationMember
+	for rows.Next() {
+		var item domain.OrganizationMember
+		if err := rows.Scan(&item.UserID, &item.Email, &item.Name, &item.Role, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
 func (p *Postgres) CreateInvitation(ctx context.Context, invitation domain.Invitation, tokenHash string) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO invitations(id,organization_id,email,role,token_hash,expires_at,created_by)
@@ -963,6 +987,26 @@ func (p *Postgres) Checkpoint(ctx context.Context, id string) (domain.Checkpoint
 	return item, mapPGError(err)
 }
 
+func (p *Postgres) ListCheckpoints(ctx context.Context, sessionID string) ([]domain.Checkpoint, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id,session_id,agent_version_id,format,object_key,sha256,created_at
+		FROM checkpoints WHERE session_id=$1 ORDER BY created_at DESC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.Checkpoint
+	for rows.Next() {
+		var item domain.Checkpoint
+		if err := rows.Scan(&item.ID, &item.SessionID, &item.AgentVersionID, &item.Format,
+			&item.ObjectKey, &item.SHA256, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
 func (p *Postgres) RecordAudit(ctx context.Context, orgID, actorID, action, target string, metadata json.RawMessage) error {
 	targetType, targetID := target, ""
 	if parts := strings.SplitN(target, ":", 2); len(parts) == 2 {
@@ -976,4 +1020,32 @@ func (p *Postgres) RecordAudit(ctx context.Context, orgID, actorID, action, targ
 		VALUES(nullif($1,'')::uuid,$2,$3,$4,$5,$6)`,
 		orgID, actorID, action, targetType, targetID, metadata)
 	return err
+}
+
+func (p *Postgres) ListAudit(ctx context.Context, organizationID string, limit int) ([]domain.AuditEntry, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT a.id,a.organization_id,a.actor_id,coalesce(u.name,''),a.action,
+		       a.target_type,a.target_id,a.metadata,a.occurred_at
+		FROM audit_log a
+		LEFT JOIN users u ON u.id::text=a.actor_id
+		WHERE a.organization_id=$1
+		ORDER BY a.id DESC
+		LIMIT $2`, organizationID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []domain.AuditEntry
+	for rows.Next() {
+		var item domain.AuditEntry
+		if err := rows.Scan(&item.ID, &item.OrganizationID, &item.ActorID, &item.ActorName,
+			&item.Action, &item.TargetType, &item.TargetID, &item.Metadata, &item.OccurredAt); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
 }

@@ -100,6 +100,14 @@ type Membership struct {
 	Role           Role   `json:"role"`
 }
 
+type OrganizationMember struct {
+	UserID    string    `json:"userId"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	Role      Role      `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type Invitation struct {
 	ID             string     `json:"id"`
 	OrganizationID string     `json:"organizationId"`
@@ -379,4 +387,16 @@ type Checkpoint struct {
 	ObjectKey      string    `json:"objectKey"`
 	SHA256         string    `json:"sha256"`
 	CreatedAt      time.Time `json:"createdAt"`
+}
+
+type AuditEntry struct {
+	ID             int64           `json:"id"`
+	OrganizationID string          `json:"organizationId"`
+	ActorID        string          `json:"actorId"`
+	ActorName      string          `json:"actorName,omitempty"`
+	Action         string          `json:"action"`
+	TargetType     string          `json:"targetType"`
+	TargetID       string          `json:"targetId"`
+	Metadata       json.RawMessage `json:"metadata"`
+	OccurredAt     time.Time       `json:"occurredAt"`
 }

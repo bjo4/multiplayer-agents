@@ -160,3 +160,39 @@ func TestSessionCommandRemainsPendingUntilAcknowledged(t *testing.T) {
 		t.Fatalf("acknowledged command remained pending: %#v, %v", pending, err)
 	}
 }
+
+func TestOrganizationMembersAuditAndCheckpointsCanBeListed(t *testing.T) {
+	ctx := context.Background()
+	memory := NewMemory()
+	now := time.Now().UTC()
+	user := domain.User{
+		ID: "user-list", Email: "owner@example.test", Name: "Owner", CreatedAt: now,
+	}
+	if err := memory.Bootstrap(ctx, user, "unused"); err != nil {
+		t.Fatal(err)
+	}
+	org := domain.Organization{ID: "org-list", Name: "List Org", Slug: "list-org", CreatedAt: now}
+	member := domain.Membership{OrganizationID: org.ID, UserID: user.ID, Role: domain.RoleOwner}
+	if err := memory.CreateOrganization(ctx, org, member); err != nil {
+		t.Fatal(err)
+	}
+	members, err := memory.ListOrganizationMembers(ctx, org.ID)
+	if err != nil || len(members) != 1 || members[0].Email != user.Email {
+		t.Fatalf("unexpected members: %#v, %v", members, err)
+	}
+	if err := memory.RecordAudit(ctx, org.ID, user.ID, "workspace.created", "workspace:workspace-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	audit, err := memory.ListAudit(ctx, org.ID, 10)
+	if err != nil || len(audit) != 1 || audit[0].TargetID != "workspace-1" || audit[0].ActorName != user.Name {
+		t.Fatalf("unexpected audit: %#v, %v", audit, err)
+	}
+	checkpoint := domain.Checkpoint{ID: "checkpoint-1", SessionID: "session-1", CreatedAt: now}
+	if err := memory.CreateCheckpoint(ctx, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	checkpoints, err := memory.ListCheckpoints(ctx, checkpoint.SessionID)
+	if err != nil || len(checkpoints) != 1 || checkpoints[0].ID != checkpoint.ID {
+		t.Fatalf("unexpected checkpoints: %#v, %v", checkpoints, err)
+	}
+}
