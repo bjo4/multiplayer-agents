@@ -14,3 +14,11 @@ func TestModelControlURL(t *testing.T) {
 		}
 	}
 }
+
+func TestEgressProxyURLContainsSessionCredentials(t *testing.T) {
+	actual := egressProxyURL("ws://control-plane:8080", "session", "token/value")
+	expected := "http://session:token%2Fvalue@control-plane:8080"
+	if actual != expected {
+		t.Fatalf("egressProxyURL() = %q; want %q", actual, expected)
+	}
+}

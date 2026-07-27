@@ -59,7 +59,7 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.withHeaders(s.recoverer(s.mux))
+	return s.egressProxy(s.withHeaders(s.recoverer(s.mux)))
 }
 
 func (s *Server) routes() {
@@ -632,6 +632,32 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_agent", "Agent version does not belong to this workspace.")
 		return
 	}
+	if input.ParentSessionID != "" {
+		parent, err := s.store.Session(r.Context(), input.ParentSessionID)
+		if err != nil || parent.OrganizationID != orgID || parent.WorkspaceID != workspaceID {
+			writeError(w, http.StatusBadRequest, "invalid_parent_session", "Parent Session does not belong to this workspace.")
+			return
+		}
+	}
+	if input.CheckpointID != "" {
+		checkpoint, err := s.store.Checkpoint(r.Context(), input.CheckpointID)
+		if err != nil || checkpoint.AgentVersionID != agent.ID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to this Agent version.")
+			return
+		}
+		source, err := s.store.Session(r.Context(), checkpoint.SessionID)
+		if err != nil || source.OrganizationID != orgID || source.WorkspaceID != workspaceID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to this workspace.")
+			return
+		}
+		if input.ParentSessionID != "" && checkpoint.SessionID != input.ParentSessionID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to the selected parent Session.")
+			return
+		}
+		if input.ParentSessionID == "" {
+			input.ParentSessionID = checkpoint.SessionID
+		}
+	}
 	if len(input.Input) == 0 {
 		input.Input = json.RawMessage(`{}`)
 	}
@@ -650,6 +676,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	event := newEvent(session.ID, "session.created", domain.EventActor{Type: "user", ID: user.ID}, map[string]any{
 		"agentVersionId": agent.ID, "input": input.Input,
+		"parentSessionId": input.ParentSessionID, "checkpointId": input.CheckpointID,
 	}, "")
 	if err := s.store.CreateSession(r.Context(), session, event); err != nil {
 		writeError(w, statusForError(err), "session_failed", err.Error())
@@ -1121,10 +1148,41 @@ func (s *Server) claimJob(w http.ResponseWriter, r *http.Request) {
 		}
 		job.Secrets = append(job.Secrets, domain.RuntimeSecret{MountPath: binding.MountPath, Value: value})
 	}
+	if job.Session.CheckpointID != "" {
+		checkpoint, err := s.store.Checkpoint(r.Context(), job.Session.CheckpointID)
+		if err != nil || checkpoint.AgentVersionID != job.Agent.ID {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint is unavailable.")
+			return
+		}
+		content, err := s.objects.Get(r.Context(), checkpoint.ObjectKey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint content is unavailable.")
+			return
+		}
+		value, readErr := io.ReadAll(io.LimitReader(content, s.config.MaxArtifactBytes+1))
+		_ = content.Close()
+		if readErr != nil || int64(len(value)) > s.config.MaxArtifactBytes {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint content is invalid.")
+			return
+		}
+		hash := sha256.Sum256(value)
+		if hex.EncodeToString(hash[:]) != checkpoint.SHA256 {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint checksum is invalid.")
+			return
+		}
+		job.Checkpoint = &domain.RuntimeCheckpoint{
+			ID: checkpoint.ID, Format: checkpoint.Format, SHA256: checkpoint.SHA256, Value: value,
+		}
+	}
 	defer func() {
 		for _, secret := range job.Secrets {
 			for index := range secret.Value {
 				secret.Value[index] = 0
+			}
+		}
+		if job.Checkpoint != nil {
+			for index := range job.Checkpoint.Value {
+				job.Checkpoint.Value[index] = 0
 			}
 		}
 	}()

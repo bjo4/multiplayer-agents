@@ -82,6 +82,9 @@ Runtime worker ──Docker API──> isolated Agent container
 The control plane never receives the Docker socket. Only the trusted runtime
 worker mounts it. Agent containers run with a read-only root filesystem,
 dropped capabilities, resource limits, and no access to the host network.
+Outbound HTTP and HTTPS requests are routed through an authenticated control
+plane proxy and allowed only when the destination matches the immutable
+Manifest's `network.egressAllow` entries.
 
 Set a stable `RUNNER_ID` for every Docker host. Session leases are renewed by
 the active Worker; after expiry, a replacement Worker with the same Runner ID
@@ -123,6 +126,18 @@ Manifest secret bindings are materialized in a per-session Docker volume,
 mounted read-only below `/run/secrets/agent-platform`, and removed during
 runtime cleanup.
 
+Manifest network entries accept an exact host (`api.example.com`), an exact
+host and port (`api.example.com:8443`), or a subdomain wildcard
+(`*.example.com`). An empty list denies outbound HTTP and HTTPS. Model gateway
+and MCP traffic remains platform-mediated and is governed by its corresponding
+Manifest bindings.
+
+Agents can upload checkpoints with the SDK. Starting a Session from a
+checkpoint creates a child Session and mounts the verified checkpoint read-only
+at `/workspace/.agent-platform/checkpoint`; the SDK exposes it through
+`restored_checkpoint()`. The console's Session checkpoint list provides a
+**Resume as new Session** action.
+
 Docker isolation is not a VM-grade boundary against malicious kernel exploits.
 Use a dedicated runner VM for third-party images. See the threat model for the
 full boundary.
@@ -138,5 +153,6 @@ the open-source runtime.
 
 The MCP registry, Manifest allow/approval policy, and streamable HTTP
 `tools/call` executor are implemented. SSE and stdio MCP transports remain a
-future sub-phase. OIDC, Kubernetes scheduling, HA, and hosted tenant
-provisioning also remain future deployment milestones.
+future sub-phase. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
+child Session resume are implemented. OIDC, Kubernetes scheduling, HA, and
+hosted tenant provisioning also remain future deployment milestones.

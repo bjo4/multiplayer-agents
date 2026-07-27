@@ -17,6 +17,23 @@ def test_environment(monkeypatch):
     assert session.input == {"topic": "MCP"}
 
 
+def test_restored_checkpoint_from_environment(monkeypatch, tmp_path):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.write_bytes(b"saved state")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://example.test/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "session")
+    monkeypatch.setenv("AGENT_PLATFORM_CHECKPOINT_PATH", str(checkpoint))
+    monkeypatch.setenv("AGENT_PLATFORM_CHECKPOINT_FORMAT", "application/json")
+    monkeypatch.setenv("AGENT_PLATFORM_CHECKPOINT_ID", "checkpoint-1")
+
+    session = Session.from_environment()
+
+    assert session.checkpoint_id == "checkpoint-1"
+    assert session.checkpoint_format == "application/json"
+    assert session.restored_checkpoint() == b"saved state"
+
+
 def test_model_gateway_url(monkeypatch):
     monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://control.test/agent/v1/sessions/s/connect")
     monkeypatch.setenv("AGENT_PLATFORM_MODEL_URL", "http://control.test/agent/v1/sessions/s/models")

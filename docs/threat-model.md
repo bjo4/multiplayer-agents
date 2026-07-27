@@ -29,7 +29,22 @@ exist briefly in worker memory and a per-session Docker volume, and are removed
 after container cleanup. A worker or Docker daemon compromise exposes active
 Session secrets.
 
-Model Provider and remote MCP endpoints are administrator-controlled outbound
-destinations. Production deployments must combine application authorization
-with network egress allowlists or a filtering proxy; URL validation alone is
-not an SSRF boundary.
+Agent container HTTP and HTTPS traffic uses a per-Session authenticated proxy.
+The proxy matches the destination host and optional port against the immutable
+Agent Manifest's `network.egressAllow` entries and emits durable audit events
+for allowed, failed, and denied requests. Empty allowlists deny outbound
+HTTP/HTTPS. Exact hosts, exact host-and-port pairs, and `*.example.com`
+subdomain wildcards are supported.
+
+Model Provider and remote MCP endpoints are administrator-controlled,
+platform-mediated outbound destinations. Their credentials and transports
+terminate in the trusted control plane, so the Agent runtime egress list does
+not replace Provider/MCP registration and Manifest binding authorization.
+Self-hosted operators should additionally apply infrastructure firewall policy
+to the trusted control plane for defense in depth.
+
+When a child Session selects a checkpoint, the control plane validates that
+the checkpoint belongs to the same organization, workspace, Agent version, and
+parent Session. The worker verifies its SHA-256 digest before writing it to the
+Session workspace as a read-only file. Checkpoints are untrusted Agent data and
+must still be parsed defensively by the Agent.

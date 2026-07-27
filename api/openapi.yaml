@@ -143,6 +143,11 @@ paths:
         "200": { description: Session list }
     post:
       summary: Start an agent session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSession" }
       responses:
         "201":
           description: Session queued
@@ -261,5 +266,19 @@ components:
           enum: [queued, provisioning, running, pausing, paused, waiting_approval, cancelling, succeeded, failed, cancelled]
         version: { type: integer }
         input: { type: object, additionalProperties: true }
+    CreateSession:
+      type: object
+      required: [agentVersionId, input]
+      properties:
+        agentVersionId: { type: string, format: uuid }
+        input: { type: object, additionalProperties: true }
+        parentSessionId:
+          type: string
+          format: uuid
+          description: Parent Session used to create a new child Session.
+        checkpointId:
+          type: string
+          format: uuid
+          description: Checkpoint restored into the child Session workspace.
 security:
   - browserSession: []

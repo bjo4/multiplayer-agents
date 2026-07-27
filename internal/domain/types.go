@@ -343,16 +343,24 @@ type SessionCommand struct {
 }
 
 type RuntimeJob struct {
-	Session    Session         `json:"session"`
-	Agent      AgentVersion    `json:"agent"`
-	AgentToken string          `json:"agentToken"`
-	Secrets    []RuntimeSecret `json:"secrets,omitempty"`
-	Recovered  bool            `json:"recovered,omitempty"`
+	Session    Session            `json:"session"`
+	Agent      AgentVersion       `json:"agent"`
+	AgentToken string             `json:"agentToken"`
+	Secrets    []RuntimeSecret    `json:"secrets,omitempty"`
+	Checkpoint *RuntimeCheckpoint `json:"checkpoint,omitempty"`
+	Recovered  bool               `json:"recovered,omitempty"`
 }
 
 type RuntimeSecret struct {
 	MountPath string `json:"mountPath"`
 	Value     []byte `json:"value"`
+}
+
+type RuntimeCheckpoint struct {
+	ID     string `json:"id"`
+	Format string `json:"format"`
+	SHA256 string `json:"sha256"`
+	Value  []byte `json:"value"`
 }
 
 type Approval struct {

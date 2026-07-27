@@ -303,7 +303,12 @@ export const api = {
   createSession: (
     organizationId: string,
     workspaceId: string,
-    input: { agentVersionId: string; input: Record<string, unknown> },
+    input: {
+      agentVersionId: string;
+      input: Record<string, unknown>;
+      parentSessionId?: string;
+      checkpointId?: string;
+    },
   ) =>
     request<Session>(
       `/organizations/${organizationId}/workspaces/${workspaceId}/sessions`,

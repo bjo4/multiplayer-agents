@@ -200,6 +200,7 @@ textarea { resize: vertical; }
 .rail-action { margin-top: 8px; }
 .checkpoint-list { display: grid; gap: 8px; }
 .checkpoint-list > .eyebrow { margin-bottom: 4px; }
+.checkpoint-item { display: grid; gap: 6px; }
 .checkpoint-list a { display: grid; gap: 3px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); text-decoration: none; background: #101418; }
 .checkpoint-list a:hover { border-color: #486354; }
 .checkpoint-list small { color: var(--muted); font: .64rem ui-monospace, "SFMono-Regular", Consolas, monospace; }

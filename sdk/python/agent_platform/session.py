@@ -31,12 +31,18 @@ class Session:
         session_id: str,
         input_data: dict[str, Any] | None = None,
         model_url: str | None = None,
+        checkpoint_path: str | None = None,
+        checkpoint_format: str | None = None,
+        checkpoint_id: str | None = None,
     ) -> None:
         self.url = url
         self.token = token
         self.id = session_id
         self.input = input_data or {}
         self.model_url = model_url
+        self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
+        self.checkpoint_format = checkpoint_format
+        self.checkpoint_id = checkpoint_id
         self._connection: ClientConnection | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
@@ -63,7 +69,16 @@ class Session:
             session_id=os.environ["AGENT_PLATFORM_SESSION_ID"],
             input_data=input_data,
             model_url=os.environ.get("AGENT_PLATFORM_MODEL_URL"),
+            checkpoint_path=os.environ.get("AGENT_PLATFORM_CHECKPOINT_PATH"),
+            checkpoint_format=os.environ.get("AGENT_PLATFORM_CHECKPOINT_FORMAT"),
+            checkpoint_id=os.environ.get("AGENT_PLATFORM_CHECKPOINT_ID"),
         )
+
+    def restored_checkpoint(self) -> bytes | None:
+        """Return restored checkpoint bytes when this Session was forked from one."""
+        if self.checkpoint_path is None:
+            return None
+        return self.checkpoint_path.read_bytes()
 
     async def __aenter__(self) -> "Session":
         await self.connect()

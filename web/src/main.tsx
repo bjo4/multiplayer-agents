@@ -423,12 +423,14 @@ function SessionView({
   currentUserId,
   organizationRole,
   agentVersions,
+  onFork,
 }: {
   sessionId: string;
   onBack: () => void;
   currentUserId: string;
   organizationRole?: Organization["role"];
   agentVersions: AgentVersion[];
+  onFork: (sessionId: string) => void;
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
@@ -438,6 +440,7 @@ function SessionView({
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [handoffTarget, setHandoffTarget] = useState("");
   const [handoffBusy, setHandoffBusy] = useState(false);
+  const [forkBusy, setForkBusy] = useState("");
   const { error, capture } = useAsyncError();
 
   const refreshSession = useCallback(async () => {
@@ -661,10 +664,38 @@ function SessionView({
             <div className="rail-card checkpoint-list">
               <p className="eyebrow">CHECKPOINTS</p>
               {checkpoints.map((checkpoint) => (
-                <a key={checkpoint.id} href={`/api/v1/checkpoints/${checkpoint.id}/content`}>
-                  <strong>{checkpoint.format}</strong>
-                  <small>{new Date(checkpoint.createdAt).toLocaleString()} · {checkpoint.id.slice(0, 8)}</small>
-                </a>
+                <div className="checkpoint-item" key={checkpoint.id}>
+                  <a href={`/api/v1/checkpoints/${checkpoint.id}/content`}>
+                    <strong>{checkpoint.format}</strong>
+                    <small>{new Date(checkpoint.createdAt).toLocaleString()} · {checkpoint.id.slice(0, 8)}</small>
+                  </a>
+                  <button
+                    className="secondary small"
+                    disabled={forkBusy === checkpoint.id}
+                    onClick={async () => {
+                      setForkBusy(checkpoint.id);
+                      try {
+                        const child = await api.createSession(
+                          session.organizationId,
+                          session.workspaceId,
+                          {
+                            agentVersionId: session.agentVersionId,
+                            input: session.input,
+                            parentSessionId: session.id,
+                            checkpointId: checkpoint.id,
+                          },
+                        );
+                        onFork(child.id);
+                      } catch (value) {
+                        capture(value);
+                      } finally {
+                        setForkBusy("");
+                      }
+                    }}
+                  >
+                    {forkBusy === checkpoint.id ? "Starting…" : "Resume as new Session"}
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -1394,6 +1425,7 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
         currentUserId={user.id}
         organizationRole={organization?.role}
         agentVersions={agents}
+        onFork={(sessionId) => setSelectedSession(sessionId)}
         onBack={() => { setSelectedSession(""); void refreshWorkspace(); }}
       />
     );

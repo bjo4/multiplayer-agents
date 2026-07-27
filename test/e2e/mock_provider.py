@@ -20,6 +20,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path == "/egress":
+            self.send_json(200, {"egress": "allowed"})
+            return
         if not self.authorized():
             self.send_json(401, {"error": "unauthorized"})
             return

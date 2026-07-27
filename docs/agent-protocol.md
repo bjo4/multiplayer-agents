@@ -105,3 +105,28 @@ injected; SSE and stdio transports remain unsupported.
 Artifact and checkpoint bytes are uploaded over authenticated HTTP endpoints
 adjacent to the WebSocket URL. The Python SDK implements this protocol and
 should be preferred over hand-written clients.
+
+## Checkpoint restore
+
+A Session created with `parentSessionId` and `checkpointId` is a new child
+Session; the parent remains immutable. Before dispatch, the control plane
+validates checkpoint ownership and digest. The worker writes the content to
+`/workspace/.agent-platform/checkpoint` and supplies these environment
+variables:
+
+- `AGENT_PLATFORM_CHECKPOINT_ID`
+- `AGENT_PLATFORM_CHECKPOINT_PATH`
+- `AGENT_PLATFORM_CHECKPOINT_FORMAT`
+- `AGENT_PLATFORM_CHECKPOINT_SHA256`
+
+Python Agents can call `session.restored_checkpoint()` to read the bytes. It
+returns `None` for a Session that was not started from a checkpoint.
+
+## Runtime network egress
+
+The worker configures standard `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, and
+`https_proxy` variables with per-Session credentials. The control plane proxy
+permits only destinations in the Agent Manifest's `network.egressAllow` list
+and records `network.egress.completed`, `network.egress.opened`,
+`network.egress.failed`, or `network.egress.denied` events. Agents should use
+HTTP clients that honor the standard proxy environment variables.
