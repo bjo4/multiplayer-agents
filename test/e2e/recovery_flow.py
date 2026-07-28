@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.error
+from pathlib import Path
 
 import session_flow as api
 
 
-DOCKER_EXE = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
-COMPOSE_FILE = (
-    r"\\wsl.localhost\Ubuntu\home\warren\Project"
-    r"\multiplayer-agent-platform\compose.yaml"
+DOCKER_EXE = os.environ.get("DOCKER_BIN", "docker")
+COMPOSE_FILE = os.environ.get(
+    "AGENT_PLATFORM_COMPOSE_FILE",
+    str(Path(__file__).resolve().parents[2] / "compose.yaml"),
 )
 
 

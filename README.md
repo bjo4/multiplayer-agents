@@ -18,6 +18,8 @@ sessions while retaining a replayable audit trail.
 - NATS live fan-out with PostgreSQL event replay
 - Human pause, resume, cancellation, instruction, approval, and handoff APIs
 - React multiplayer workspace
+- Agent version catalog, organization Team, and administrator Audit pages
+- 72-hour invitation links with a browser-based account acceptance flow
 - Python Agent Protocol SDK
 - Persistent MinIO/S3-compatible Artifact and Checkpoint uploads
 - Local account bootstrap and organization invitation links
@@ -28,6 +30,10 @@ sessions while retaining a replayable audit trail.
 - Live per-Session Provider and model switching with immutable defaults
 - Runtime leases with same-Runner Worker restart recovery
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
+- Database-backed Session commands with Agent ACK and reconnect replay
+- Controller handoff UI plus persisted Checkpoint listing and downloads
+- Streamable HTTP MCP `tools/call` execution with Manifest tool allowlists and
+  human approval gates
 
 The UI exposes Agent-authored status, plans, messages, and tool activity. It
 does not request or store hidden model chain-of-thought.
@@ -76,6 +82,9 @@ Runtime worker ──Docker API──> isolated Agent container
 The control plane never receives the Docker socket. Only the trusted runtime
 worker mounts it. Agent containers run with a read-only root filesystem,
 dropped capabilities, resource limits, and no access to the host network.
+Outbound HTTP and HTTPS requests are routed through an authenticated control
+plane proxy and allowed only when the destination matches the immutable
+Manifest's `network.egressAllow` entries.
 
 Set a stable `RUNNER_ID` for every Docker host. Session leases are renewed by
 the active Worker; after expiry, a replacement Worker with the same Runner ID
@@ -95,15 +104,42 @@ go test ./...
 go run ./cmd/control-plane
 
 cd web
-npm install
+npm ci          # package-lock.json pins the toolchain; use npm ci, not install
+npm run lint    # tsc project typecheck
+npm test        # vitest + jsdom component and API tests
 npm run build
 
 python -m pip install -e './sdk/python[test]'
 pytest sdk/python
 ```
 
+`web/src/main.tsx` only mounts the application; the components live in
+`web/src/app.tsx` so they can be rendered under test.
+
 Without `DATABASE_URL`, `NATS_URL`, or `OBJECT_STORE_ENDPOINT`, the control
 plane uses in-memory data, an in-process broker, and local object files.
+
+### End-to-end tests
+
+The end-to-end flows drive a live Docker stack: model gateway, MCP approval
+gate, organization management, egress policy, checkpoint resume, durable
+command replay, and worker recovery.
+
+```bash
+make e2e                      # build, start, seed, run every flow
+make e2e FLOWS="mcp_flow"     # run a subset
+make e2e-down                 # stop and remove the stack
+```
+
+`make e2e` adds an `e2e` Compose profile carrying an OpenAI-compatible mock
+Provider that also serves an MCP endpoint and a plain egress target. It stays
+on the control network, so Agent containers can reach it only through the
+policy proxy. `test/e2e/seed.py` creates the fixture organization, workspace,
+secret, and Provider, and is safe to re-run.
+
+Two flows are disruptive by design and run last: `durable_command_flow`
+detaches a container from the runtime network, and `recovery_flow` restarts the
+control plane and the runtime worker.
 
 ## Runtime sandbox
 
@@ -116,6 +152,18 @@ Gateway-mode model credentials never enter the Agent container. Explicit
 Manifest secret bindings are materialized in a per-session Docker volume,
 mounted read-only below `/run/secrets/agent-platform`, and removed during
 runtime cleanup.
+
+Manifest network entries accept an exact host (`api.example.com`), an exact
+host and port (`api.example.com:8443`), or a subdomain wildcard
+(`*.example.com`). An empty list denies outbound HTTP and HTTPS. Model gateway
+and MCP traffic remains platform-mediated and is governed by its corresponding
+Manifest bindings.
+
+Agents can upload checkpoints with the SDK. Starting a Session from a
+checkpoint creates a child Session and mounts the verified checkpoint read-only
+at `/workspace/.agent-platform/checkpoint`; the SDK exposes it through
+`restored_checkpoint()`. The console's Session checkpoint list provides a
+**Resume as new Session** action.
 
 Docker isolation is not a VM-grade boundary against malicious kernel exploits.
 Use a dedicated runner VM for third-party images. See the threat model for the
@@ -130,9 +178,8 @@ the open-source runtime.
 
 ## Current boundary
 
-The MCP registry and Manifest allow/approval policy are implemented. An MCP
-transport executor for streamable HTTP, SSE, and stdio is the next sub-phase;
-v0.2 does not yet proxy MCP tool calls. OIDC, Kubernetes scheduling, HA, and
-hosted tenant provisioning also remain future deployment milestones. User
-commands are audited but live command delivery is not yet durably replayed
-after a complete NATS/control-plane outage.
+The MCP registry, Manifest allow/approval policy, and streamable HTTP
+`tools/call` executor are implemented. SSE and stdio MCP transports remain a
+future sub-phase. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
+child Session resume are implemented. OIDC, Kubernetes scheduling, HA, and
+hosted tenant provisioning also remain future deployment milestones.

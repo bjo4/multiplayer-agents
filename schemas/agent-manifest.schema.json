@@ -97,7 +97,11 @@
     "network": {
       "type": "object",
       "properties": {
-        "egressAllow": { "type": "array", "items": { "type": "string" } }
+        "egressAllow": {
+          "type": "array",
+          "description": "Exact hosts, optional exact ports, or subdomain wildcards such as *.example.com. Empty denies HTTP/HTTPS egress.",
+          "items": { "type": "string", "minLength": 1 }
+        }
       }
     },
     "collaboration": {
@@ -111,4 +115,3 @@
     }
   }
 }
-

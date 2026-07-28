@@ -80,6 +80,29 @@ prevent server-side request forgery.
 
 MCP Server definitions and immutable Skill versions can be registered and
 referenced from Manifests. Publishing rejects cross-tenant or missing
-references. MCP transport execution is intentionally not included in v0.2;
-registry presence does not imply a server has been contacted or its tools have
-been verified.
+references.
+
+The runtime executes `tools/call` against registered streamable HTTP servers.
+An Agent can call an allowed tool through the Python SDK:
+
+```python
+result = await session.mcp_tool_call(
+    server_ref,
+    "search",
+    {"query": "runtime recovery"},
+)
+```
+
+Before forwarding the request, the control plane authenticates the Session,
+verifies that `serverRef` is bound in the immutable Manifest, and enforces the
+tool's exact-name or `*` allowlist. A tool listed in `requireApproval` creates
+an `approval.requested` event and pauses the SDK call. After a user approves,
+the durable `approval.result` command wakes the Agent and the SDK retries the
+same call with the approval ID. Rejections fail without contacting the MCP
+server.
+
+Calls emit `mcp.tool.started`, `mcp.tool.completed`, or `mcp.tool.failed` into
+the Session timeline. MCP response content is returned to the Agent and is not
+persisted automatically. SSE and stdio MCP transports are not yet executed.
+As with Provider URLs, hosted deployments should restrict administrator-defined
+MCP endpoints through an outbound proxy and destination allowlist.

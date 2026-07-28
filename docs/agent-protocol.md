@@ -41,10 +41,19 @@ while True:
 ```
 
 Supported control commands include `instruction`, `pause`, `resume`, `cancel`,
-`handoff`, and `approval.result`. The corresponding human action is persisted
-as a Session event before the command is published. Command delivery itself is
-currently live; durable command acknowledgement and replay is a subsequent
-protocol milestone.
+`handoff`, and `approval.result`. The corresponding human action and command
+are persisted before live publication. On every Agent connection, the control
+plane replays all unacknowledged commands in creation order.
+
+After `next_command()` removes a command from the SDK queue, the SDK sends:
+
+```json
+{"kind":"command_ack","commandId":"7a059e2a-..."}
+```
+
+The acknowledgement is idempotent and persisted. A disconnect before ACK
+causes the same command ID to be replayed; the SDK deduplicates commands already
+present in its local queue.
 
 The Python SDK automatically reconnects its WebSocket with exponential backoff.
 Events that were sent but not acknowledged remain pending and are resent with
@@ -73,6 +82,12 @@ takes ownership and inspects the existing container:
 
 Recovery never transfers a Docker container to a different Runner host.
 
+A Worker that receives `SIGINT` or `SIGTERM` is shutting down, not timing the
+Agent out. It leaves the Agent container running and the Session non-terminal
+so the replacement Worker can adopt it once the lease expires. Only the
+Manifest's `runtime.timeoutSeconds` elapsing causes a Worker to stop the
+container and fail the Session.
+
 ## Model Gateway
 
 The runtime also injects `AGENT_PLATFORM_MODEL_URL`. The Python SDK's
@@ -82,6 +97,42 @@ the current Session model selection, adds the Provider credential, and proxies
 an OpenAI-compatible non-streaming chat-completion request. Provider
 credentials are never exposed to the Agent.
 
+## MCP tool calls
+
+The Python SDK derives the MCP endpoint from `AGENT_PLATFORM_AGENT_URL`.
+Its `mcp_tool_call(server_ref, tool_name, arguments)` method calls a
+streamable HTTP MCP server bound in the immutable Agent Manifest. The control
+plane enforces the tool allowlist and returns a precondition response when
+human approval is required. The SDK waits for the matching durable
+`approval.result`, preserves unrelated commands without acknowledging them
+early, and retries only after approval. MCP credentials are not currently
+injected; SSE and stdio transports remain unsupported.
+
 Artifact and checkpoint bytes are uploaded over authenticated HTTP endpoints
 adjacent to the WebSocket URL. The Python SDK implements this protocol and
 should be preferred over hand-written clients.
+
+## Checkpoint restore
+
+A Session created with `parentSessionId` and `checkpointId` is a new child
+Session; the parent remains immutable. Before dispatch, the control plane
+validates checkpoint ownership and digest. The worker writes the content to
+`/workspace/.agent-platform/checkpoint` and supplies these environment
+variables:
+
+- `AGENT_PLATFORM_CHECKPOINT_ID`
+- `AGENT_PLATFORM_CHECKPOINT_PATH`
+- `AGENT_PLATFORM_CHECKPOINT_FORMAT`
+- `AGENT_PLATFORM_CHECKPOINT_SHA256`
+
+Python Agents can call `session.restored_checkpoint()` to read the bytes. It
+returns `None` for a Session that was not started from a checkpoint.
+
+## Runtime network egress
+
+The worker configures standard `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, and
+`https_proxy` variables with per-Session credentials. The control plane proxy
+permits only destinations in the Agent Manifest's `network.egressAllow` list
+and records `network.egress.completed`, `network.egress.opened`,
+`network.egress.failed`, or `network.egress.denied` events. Agents should use
+HTTP clients that honor the standard proxy environment variables.

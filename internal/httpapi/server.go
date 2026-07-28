@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/google/uuid"
 	"github.com/bjo4/multiplayer-agents/internal/auth"
 	"github.com/bjo4/multiplayer-agents/internal/broker"
 	"github.com/bjo4/multiplayer-agents/internal/config"
@@ -25,6 +23,8 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
 	"github.com/bjo4/multiplayer-agents/internal/secretbox"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
 )
 
 type contextKey string
@@ -59,7 +59,7 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.withHeaders(s.recoverer(s.mux))
+	return s.egressProxy(s.withHeaders(s.recoverer(s.mux)))
 }
 
 func (s *Server) routes() {
@@ -73,7 +73,9 @@ func (s *Server) routes() {
 
 	s.mux.Handle("GET /api/v1/organizations", s.requireUser(http.HandlerFunc(s.listOrganizations)))
 	s.mux.Handle("POST /api/v1/organizations", s.requireUser(http.HandlerFunc(s.createOrganization)))
+	s.mux.Handle("GET /api/v1/organizations/{organizationID}/members", s.requireUser(http.HandlerFunc(s.listOrganizationMembers)))
 	s.mux.Handle("POST /api/v1/organizations/{organizationID}/invitations", s.requireUser(http.HandlerFunc(s.createInvitation)))
+	s.mux.Handle("GET /api/v1/organizations/{organizationID}/audit", s.requireUser(http.HandlerFunc(s.listAudit)))
 	s.mux.Handle("GET /api/v1/organizations/{organizationID}/workspaces", s.requireUser(http.HandlerFunc(s.listWorkspaces)))
 	s.mux.Handle("POST /api/v1/organizations/{organizationID}/workspaces", s.requireUser(http.HandlerFunc(s.createWorkspace)))
 	s.mux.Handle("GET /api/v1/organizations/{organizationID}/secrets", s.requireUser(http.HandlerFunc(s.listSecrets)))
@@ -97,13 +99,16 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/v1/sessions/{sessionID}/models", s.requireUser(http.HandlerFunc(s.sessionModels)))
 	s.mux.Handle("POST /api/v1/sessions/{sessionID}/models/{binding}", s.requireUser(http.HandlerFunc(s.switchSessionModel)))
 	s.mux.Handle("GET /api/v1/sessions/{sessionID}/artifacts", s.requireUser(http.HandlerFunc(s.listArtifacts)))
+	s.mux.Handle("GET /api/v1/sessions/{sessionID}/checkpoints", s.requireUser(http.HandlerFunc(s.listCheckpoints)))
 	s.mux.Handle("GET /api/v1/artifacts/{artifactID}/content", s.requireUser(http.HandlerFunc(s.downloadArtifact)))
+	s.mux.Handle("GET /api/v1/checkpoints/{checkpointID}/content", s.requireUser(http.HandlerFunc(s.downloadCheckpoint)))
 	s.mux.Handle("POST /api/v1/approvals/{approvalID}/resolve", s.requireUser(http.HandlerFunc(s.resolveApproval)))
 
 	s.mux.HandleFunc("GET /agent/v1/sessions/{sessionID}/connect", s.agentConnect)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/artifacts", s.agentArtifactUpload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/checkpoints", s.agentCheckpointUpload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/models/{binding}/chat/completions", s.agentModelCompletion)
+	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/mcp/{serverID}/tools/{toolName}", s.agentMCPToolCall)
 
 	s.mux.HandleFunc("POST /internal/v1/runtime/jobs/claim", s.workerAuth(s.claimJob))
 	s.mux.HandleFunc("POST /internal/v1/runtime/jobs/recover", s.workerAuth(s.recoverJob))
@@ -276,7 +281,9 @@ func (s *Server) bootstrap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusForError(err), "bootstrap_failed", err.Error())
 		return
 	}
-	s.setSession(w, r, user)
+	if s.setSession(w, r, user) {
+		writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	}
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -292,26 +299,28 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
 		return
 	}
-	s.setSession(w, r, user)
+	if s.setSession(w, r, user) {
+		writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	}
 }
 
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request, user domain.User) {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, user domain.User) bool {
 	token, err := auth.RandomToken(32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "session_failed", "Could not create a session.")
-		return
+		return false
 	}
 	session := domain.AuthSession{ID: token, UserID: user.ID, ExpiresAt: time.Now().Add(s.config.SessionTTL)}
 	if err := s.store.CreateAuthSession(r.Context(), session); err != nil {
 		writeError(w, http.StatusInternalServerError, "session_failed", "Could not create a session.")
-		return
+		return false
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: "agent_platform_session", Value: token, Path: "/", HttpOnly: true,
 		Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode,
 		Expires: session.ExpiresAt,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	return true
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +368,38 @@ func (s *Server) listOrganizations(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListOrganizations(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) listOrganizationMembers(w http.ResponseWriter, r *http.Request) {
+	orgID := r.PathValue("organizationID")
+	if _, ok := s.requireOrgRole(w, r, orgID, false); !ok {
+		return
+	}
+	items, err := s.store.ListOrganizationMembers(r.Context(), orgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "members_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
+	orgID := r.PathValue("organizationID")
+	role, ok := s.requireOrgRole(w, r, orgID, false)
+	if !ok {
+		return
+	}
+	if role != domain.RoleOwner && role != domain.RoleAdmin {
+		writeError(w, http.StatusForbidden, "forbidden", "Only organization owners and administrators can view the audit log.")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.store.ListAudit(r.Context(), orgID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "audit_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -429,8 +470,11 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusForError(err), "invitation_failed", "The invitation is invalid, expired, or already used.")
 		return
 	}
-	s.setSession(w, r, user)
+	if !s.setSession(w, r, user) {
+		return
+	}
 	_ = s.store.RecordAudit(r.Context(), org.ID, user.ID, "invitation.accepted", "user:"+user.ID, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "organization": org})
 }
 
 func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -588,6 +632,32 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_agent", "Agent version does not belong to this workspace.")
 		return
 	}
+	if input.ParentSessionID != "" {
+		parent, err := s.store.Session(r.Context(), input.ParentSessionID)
+		if err != nil || parent.OrganizationID != orgID || parent.WorkspaceID != workspaceID {
+			writeError(w, http.StatusBadRequest, "invalid_parent_session", "Parent Session does not belong to this workspace.")
+			return
+		}
+	}
+	if input.CheckpointID != "" {
+		checkpoint, err := s.store.Checkpoint(r.Context(), input.CheckpointID)
+		if err != nil || checkpoint.AgentVersionID != agent.ID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to this Agent version.")
+			return
+		}
+		source, err := s.store.Session(r.Context(), checkpoint.SessionID)
+		if err != nil || source.OrganizationID != orgID || source.WorkspaceID != workspaceID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to this workspace.")
+			return
+		}
+		if input.ParentSessionID != "" && checkpoint.SessionID != input.ParentSessionID {
+			writeError(w, http.StatusBadRequest, "invalid_checkpoint", "Checkpoint does not belong to the selected parent Session.")
+			return
+		}
+		if input.ParentSessionID == "" {
+			input.ParentSessionID = checkpoint.SessionID
+		}
+	}
 	if len(input.Input) == 0 {
 		input.Input = json.RawMessage(`{}`)
 	}
@@ -606,6 +676,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	event := newEvent(session.ID, "session.created", domain.EventActor{Type: "user", ID: user.ID}, map[string]any{
 		"agentVersionId": agent.ID, "input": input.Input,
+		"parentSessionId": input.ParentSessionID, "checkpointId": input.CheckpointID,
 	}, "")
 	if err := s.store.CreateSession(r.Context(), session, event); err != nil {
 		writeError(w, statusForError(err), "session_failed", err.Error())
@@ -785,6 +856,11 @@ func (s *Server) handoff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "Only the controller or an administrator can hand off a session.")
 		return
 	}
+	agent, err := s.store.AgentVersion(r.Context(), session.AgentVersionID)
+	if err != nil || !agent.Manifest.Collaboration.AllowHandoff {
+		writeError(w, http.StatusForbidden, "handoff_disabled", "This Agent Manifest does not allow controller handoff.")
+		return
+	}
 	var input struct {
 		ControllerUserID string `json:"controllerUserId"`
 		ExpectedVersion  int64  `json:"expectedVersion"`
@@ -812,6 +888,8 @@ func (s *Server) handoff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "command_failed", err.Error())
 		return
 	}
+	_ = s.store.RecordAudit(r.Context(), session.OrganizationID, user.ID,
+		"session.handoff", "session:"+session.ID, payload)
 	writeJSON(w, http.StatusOK, map[string]any{"session": updated, "event": event})
 }
 
@@ -874,6 +952,19 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.authorizedSession(w, r, false)
+	if !ok {
+		return
+	}
+	items, err := s.store.ListCheckpoints(r.Context(), session.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "checkpoints_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	artifact, err := s.store.Artifact(r.Context(), r.PathValue("artifactID"))
 	if err != nil {
@@ -897,6 +988,32 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", artifact.ContentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(artifact.Size, 10))
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, artifact.Name))
+	w.Header().Set("Cache-Control", "private, max-age=0")
+	_, _ = io.Copy(w, content)
+}
+
+func (s *Server) downloadCheckpoint(w http.ResponseWriter, r *http.Request) {
+	checkpoint, err := s.store.Checkpoint(r.Context(), r.PathValue("checkpointID"))
+	if err != nil {
+		writeError(w, statusForError(err), "checkpoint_not_found", "Checkpoint not found.")
+		return
+	}
+	session, err := s.store.Session(r.Context(), checkpoint.SessionID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "session_not_found", "Session not found.")
+		return
+	}
+	if _, ok := s.requireOrgRole(w, r, session.OrganizationID, false); !ok {
+		return
+	}
+	content, err := s.objects.Get(r.Context(), checkpoint.ObjectKey)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "checkpoint_content_missing", "Checkpoint content is unavailable.")
+		return
+	}
+	defer content.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, "checkpoint-"+checkpoint.ID))
 	w.Header().Set("Cache-Control", "private, max-age=0")
 	_, _ = io.Copy(w, content)
 }
@@ -1031,10 +1148,41 @@ func (s *Server) claimJob(w http.ResponseWriter, r *http.Request) {
 		}
 		job.Secrets = append(job.Secrets, domain.RuntimeSecret{MountPath: binding.MountPath, Value: value})
 	}
+	if job.Session.CheckpointID != "" {
+		checkpoint, err := s.store.Checkpoint(r.Context(), job.Session.CheckpointID)
+		if err != nil || checkpoint.AgentVersionID != job.Agent.ID {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint is unavailable.")
+			return
+		}
+		content, err := s.objects.Get(r.Context(), checkpoint.ObjectKey)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint content is unavailable.")
+			return
+		}
+		value, readErr := io.ReadAll(io.LimitReader(content, s.config.MaxArtifactBytes+1))
+		_ = content.Close()
+		if readErr != nil || int64(len(value)) > s.config.MaxArtifactBytes {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint content is invalid.")
+			return
+		}
+		hash := sha256.Sum256(value)
+		if hex.EncodeToString(hash[:]) != checkpoint.SHA256 {
+			writeError(w, http.StatusInternalServerError, "claim_failed", "The Session checkpoint checksum is invalid.")
+			return
+		}
+		job.Checkpoint = &domain.RuntimeCheckpoint{
+			ID: checkpoint.ID, Format: checkpoint.Format, SHA256: checkpoint.SHA256, Value: value,
+		}
+	}
 	defer func() {
 		for _, secret := range job.Secrets {
 			for index := range secret.Value {
 				secret.Value[index] = 0
+			}
+		}
+		if job.Checkpoint != nil {
+			for index := range job.Checkpoint.Value {
+				job.Checkpoint.Value[index] = 0
 			}
 		}
 	}()

@@ -20,6 +20,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path == "/egress":
+            self.send_json(200, {"egress": "allowed"})
+            return
         if not self.authorized():
             self.send_json(401, {"error": "unauthorized"})
             return
@@ -37,6 +40,30 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
+        if self.path == "/mcp":
+            length = int(self.headers.get("Content-Length", "0"))
+            request = json.loads(self.rfile.read(length) or b"{}")
+            params = request.get("params", {})
+            self.send_json(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request.get("id"),
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "MCP echo: "
+                                + json.dumps(
+                                    params.get("arguments", {}),
+                                    sort_keys=True,
+                                ),
+                            }
+                        ]
+                    },
+                },
+            )
+            return
         if not self.authorized():
             self.send_json(401, {"error": "unauthorized"})
             return

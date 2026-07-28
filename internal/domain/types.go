@@ -100,6 +100,14 @@ type Membership struct {
 	Role           Role   `json:"role"`
 }
 
+type OrganizationMember struct {
+	UserID    string    `json:"userId"`
+	Email     string    `json:"email"`
+	Name      string    `json:"name"`
+	Role      Role      `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 type Invitation struct {
 	ID             string     `json:"id"`
 	OrganizationID string     `json:"organizationId"`
@@ -335,16 +343,24 @@ type SessionCommand struct {
 }
 
 type RuntimeJob struct {
-	Session    Session         `json:"session"`
-	Agent      AgentVersion    `json:"agent"`
-	AgentToken string          `json:"agentToken"`
-	Secrets    []RuntimeSecret `json:"secrets,omitempty"`
-	Recovered  bool            `json:"recovered,omitempty"`
+	Session    Session            `json:"session"`
+	Agent      AgentVersion       `json:"agent"`
+	AgentToken string             `json:"agentToken"`
+	Secrets    []RuntimeSecret    `json:"secrets,omitempty"`
+	Checkpoint *RuntimeCheckpoint `json:"checkpoint,omitempty"`
+	Recovered  bool               `json:"recovered,omitempty"`
 }
 
 type RuntimeSecret struct {
 	MountPath string `json:"mountPath"`
 	Value     []byte `json:"value"`
+}
+
+type RuntimeCheckpoint struct {
+	ID     string `json:"id"`
+	Format string `json:"format"`
+	SHA256 string `json:"sha256"`
+	Value  []byte `json:"value"`
 }
 
 type Approval struct {
@@ -379,4 +395,16 @@ type Checkpoint struct {
 	ObjectKey      string    `json:"objectKey"`
 	SHA256         string    `json:"sha256"`
 	CreatedAt      time.Time `json:"createdAt"`
+}
+
+type AuditEntry struct {
+	ID             int64           `json:"id"`
+	OrganizationID string          `json:"organizationId"`
+	ActorID        string          `json:"actorId"`
+	ActorName      string          `json:"actorName,omitempty"`
+	Action         string          `json:"action"`
+	TargetType     string          `json:"targetType"`
+	TargetID       string          `json:"targetId"`
+	Metadata       json.RawMessage `json:"metadata"`
+	OccurredAt     time.Time       `json:"occurredAt"`
 }

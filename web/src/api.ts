@@ -19,6 +19,26 @@ export type Workspace = {
   slug: string;
 };
 
+export type OrganizationMember = {
+  userId: string;
+  email: string;
+  name: string;
+  role: "owner" | "admin" | "member" | "viewer";
+  createdAt: string;
+};
+
+export type AuditEntry = {
+  id: number;
+  organizationId: string;
+  actorId: string;
+  actorName?: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  metadata: Record<string, unknown>;
+  occurredAt: string;
+};
+
 export type SecretMetadata = {
   id: string;
   organizationId: string;
@@ -139,6 +159,16 @@ export type SessionEvent = {
   payload: Record<string, unknown>;
 };
 
+export type Checkpoint = {
+  id: string;
+  sessionId: string;
+  agentVersionId: string;
+  format: string;
+  objectKey: string;
+  sha256: string;
+  createdAt: string;
+};
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -192,6 +222,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  organizationMembers: (organizationId: string) =>
+    request<{ items: OrganizationMember[] }>(`/organizations/${organizationId}/members`),
+  audit: (organizationId: string, limit = 100) =>
+    request<{ items: AuditEntry[] }>(`/organizations/${organizationId}/audit?limit=${limit}`),
   secrets: (organizationId: string) =>
     request<{ items: SecretMetadata[] }>(`/organizations/${organizationId}/secrets`),
   createSecret: (
@@ -253,6 +287,8 @@ export const api = {
       `/organizations/${organizationId}/workspaces/${workspaceId}/sessions`,
     ),
   session: (sessionId: string) => request<Session>(`/sessions/${sessionId}`),
+  checkpoints: (sessionId: string) =>
+    request<{ items: Checkpoint[] }>(`/sessions/${sessionId}/checkpoints`),
   sessionModels: (sessionId: string) =>
     request<{ items: SessionModelSelection[] }>(`/sessions/${sessionId}/models`),
   switchSessionModel: (
@@ -267,7 +303,12 @@ export const api = {
   createSession: (
     organizationId: string,
     workspaceId: string,
-    input: { agentVersionId: string; input: Record<string, unknown> },
+    input: {
+      agentVersionId: string;
+      input: Record<string, unknown>;
+      parentSessionId?: string;
+      checkpointId?: string;
+    },
   ) =>
     request<Session>(
       `/organizations/${organizationId}/workspaces/${workspaceId}/sessions`,
@@ -288,9 +329,23 @@ export const api = {
       body: JSON.stringify({ decision }),
       headers: { "Idempotency-Key": crypto.randomUUID() },
     }),
+  handoff: (sessionId: string, controllerUserId: string, expectedVersion: number) =>
+    request<{ session: Session }>(`/sessions/${sessionId}/handoff`, {
+      method: "POST",
+      body: JSON.stringify({ controllerUserId, expectedVersion }),
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+    }),
   invite: (organizationId: string, email: string, role: string) =>
     request<{ acceptUrl: string }>(`/organizations/${organizationId}/invitations`, {
       method: "POST",
       body: JSON.stringify({ email, role }),
     }),
+  acceptInvitation: (
+    token: string,
+    input: { email: string; name: string; password: string },
+  ) =>
+    request<{ user: User; organization: Organization }>(
+      `/invitations/${encodeURIComponent(token)}/accept`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
 };

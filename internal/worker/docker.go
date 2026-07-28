@@ -69,11 +69,25 @@ func modelControlURL(controlURL string) string {
 	return parsed.String()
 }
 
+func egressProxyURL(controlURL, sessionID, token string) string {
+	parsed, err := url.Parse(modelControlURL(controlURL))
+	if err != nil {
+		return ""
+	}
+	parsed.User = url.UserPassword(sessionID, token)
+	return parsed.String()
+}
+
 func (d Docker) Start(ctx context.Context, job domain.RuntimeJob) (string, error) {
 	defer func() {
 		for _, secret := range job.Secrets {
 			for index := range secret.Value {
 				secret.Value[index] = 0
+			}
+		}
+		if job.Checkpoint != nil {
+			for index := range job.Checkpoint.Value {
+				job.Checkpoint.Value[index] = 0
 			}
 		}
 	}()
@@ -94,11 +108,32 @@ func (d Docker) Start(ctx context.Context, job domain.RuntimeJob) (string, error
 	} else if !strings.Contains(owner, ":") {
 		owner += ":" + owner
 	}
+	controlHost := "control-plane"
+	if parsed, err := url.Parse(modelControlURL(d.ControlURL)); err == nil && parsed.Hostname() != "" {
+		controlHost = parsed.Hostname()
+	}
+	proxyURL := egressProxyURL(d.ControlURL, job.Session.ID, job.AgentToken)
 	if _, err := d.command(ctx, "run", "--rm", "--network", "none",
 		"--cap-drop", "ALL", "--cap-add", "CHOWN",
 		"--mount", "type=volume,src="+volume+",dst=/workspace",
 		initImage, "chown", owner, "/workspace"); err != nil {
 		return "", fmt.Errorf("initialize workspace volume: %w", err)
+	}
+	if job.Checkpoint != nil {
+		script := `set -eu
+mkdir -p /workspace/.agent-platform
+cat > /workspace/.agent-platform/checkpoint
+chmod 0700 /workspace/.agent-platform
+chmod 0400 /workspace/.agent-platform/checkpoint
+chown "$OWNER" /workspace/.agent-platform /workspace/.agent-platform/checkpoint`
+		if _, err := d.commandInput(ctx, job.Checkpoint.Value,
+			"run", "--rm", "--interactive", "--network", "none",
+			"--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+			"--mount", "type=volume,src="+volume+",dst=/workspace",
+			"--env", "OWNER="+owner,
+			initImage, "sh", "-c", script); err != nil {
+			return "", fmt.Errorf("restore checkpoint: %w", err)
+		}
 	}
 	args := []string{
 		"create", "--name", name,
@@ -117,6 +152,20 @@ func (d Docker) Start(ctx context.Context, job domain.RuntimeJob) (string, error
 		"--env", "AGENT_PLATFORM_AGENT_URL=" + strings.TrimRight(d.ControlURL, "/") + "/agent/v1/sessions/" + job.Session.ID + "/connect",
 		"--env", "AGENT_PLATFORM_MODEL_URL=" + modelControlURL(d.ControlURL) + "/agent/v1/sessions/" + job.Session.ID + "/models",
 		"--env", "AGENT_PLATFORM_SESSION_INPUT=" + string(job.Session.Input),
+		"--env", "HTTP_PROXY=" + proxyURL,
+		"--env", "HTTPS_PROXY=" + proxyURL,
+		"--env", "http_proxy=" + proxyURL,
+		"--env", "https_proxy=" + proxyURL,
+		"--env", "NO_PROXY=" + controlHost + ",localhost,127.0.0.1",
+		"--env", "no_proxy=" + controlHost + ",localhost,127.0.0.1",
+	}
+	if job.Checkpoint != nil {
+		args = append(args,
+			"--env", "AGENT_PLATFORM_CHECKPOINT_ID="+job.Checkpoint.ID,
+			"--env", "AGENT_PLATFORM_CHECKPOINT_PATH=/workspace/.agent-platform/checkpoint",
+			"--env", "AGENT_PLATFORM_CHECKPOINT_FORMAT="+job.Checkpoint.Format,
+			"--env", "AGENT_PLATFORM_CHECKPOINT_SHA256="+job.Checkpoint.SHA256,
+		)
 	}
 	if len(job.Secrets) > 0 {
 		secretVolume := secretVolumeName(job.Session.ID)

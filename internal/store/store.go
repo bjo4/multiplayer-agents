@@ -29,6 +29,7 @@ type Store interface {
 	CreateOrganization(context.Context, domain.Organization, domain.Membership) error
 	ListOrganizations(context.Context, string) ([]domain.Organization, error)
 	OrganizationRole(context.Context, string, string) (domain.Role, error)
+	ListOrganizationMembers(context.Context, string) ([]domain.OrganizationMember, error)
 	CreateInvitation(context.Context, domain.Invitation, string) error
 	AcceptInvitation(context.Context, string, domain.User, string) (domain.Organization, error)
 	CreateWorkspace(context.Context, domain.Workspace) error
@@ -42,6 +43,7 @@ type Store interface {
 	ModelProvider(context.Context, string) (domain.ModelProvider, error)
 	CreateMCPServer(context.Context, domain.MCPServer) error
 	ListMCPServers(context.Context, string) ([]domain.MCPServer, error)
+	MCPServer(context.Context, string) (domain.MCPServer, error)
 	CreateSkill(context.Context, domain.Skill) error
 	ListSkills(context.Context, string) ([]domain.Skill, error)
 
@@ -77,6 +79,8 @@ type Store interface {
 	ListArtifacts(context.Context, string) ([]domain.Artifact, error)
 	CreateCheckpoint(context.Context, domain.Checkpoint) error
 	Checkpoint(context.Context, string) (domain.Checkpoint, error)
+	ListCheckpoints(context.Context, string) ([]domain.Checkpoint, error)
 
 	RecordAudit(context.Context, string, string, string, string, json.RawMessage) error
+	ListAudit(context.Context, string, int) ([]domain.AuditEntry, error)
 }

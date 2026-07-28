@@ -1,7 +1,9 @@
 import asyncio
+import json
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 from agent_platform import Session
 
@@ -50,6 +52,56 @@ async def ask_model(
 async def main() -> None:
     async with Session.from_environment() as session:
         topic = str(session.input.get("topic", "collaborative agents"))
+        checkpoint_test = session.input.get("checkpointTest")
+        if isinstance(checkpoint_test, dict):
+            restored = session.restored_checkpoint()
+            if restored is not None:
+                await session.message(
+                    "Restored checkpoint: " + restored.decode(errors="replace")
+                )
+                await session.complete(
+                    {"checkpointRestored": True, "checkpointId": session.checkpoint_id}
+                )
+                return
+            content = str(checkpoint_test.get("content", "checkpoint state"))
+            checkpoint_path = Path("/workspace/validation.checkpoint")
+            checkpoint_path.write_text(content, encoding="utf-8")
+            checkpoint = await session.upload_checkpoint(
+                checkpoint_path,
+                format="text/plain",
+            )
+            await session.message(f"Created checkpoint {checkpoint['id']}.")
+            await session.complete(
+                {"checkpointCreated": True, "checkpointId": checkpoint["id"]}
+            )
+            return
+        egress_test = session.input.get("egressTest")
+        if isinstance(egress_test, dict):
+            target = str(egress_test["url"])
+            try:
+                with await asyncio.to_thread(urlopen, target, None, 20) as response:
+                    content = response.read().decode(errors="replace")
+                await session.message("Egress response: " + content)
+                await session.complete({"egressAllowed": True})
+            except Exception as error:
+                await session.message(f"Egress blocked: {type(error).__name__}")
+                await session.complete({"egressAllowed": False})
+            return
+        mcp_test = session.input.get("mcp")
+        if isinstance(mcp_test, dict):
+            await session.status("Calling the configured MCP tool", phase="tool")
+            result = await session.mcp_tool_call(
+                str(mcp_test["serverRef"]),
+                str(mcp_test["toolName"]),
+                dict(mcp_test.get("arguments") or {}),
+            )
+            await session.message(
+                "MCP result:\n\n```json\n"
+                + json.dumps(result, indent=2, sort_keys=True)
+                + "\n```"
+            )
+            await session.complete({"mcp": True, "tool": mcp_test["toolName"]})
+            return
         history: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
