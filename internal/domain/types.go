@@ -157,8 +157,11 @@ type MCPServer struct {
 	Endpoint       string          `json:"endpoint"`
 	Command        []string        `json:"command,omitempty"`
 	Environment    json.RawMessage `json:"environment,omitempty"`
-	CreatedBy      string          `json:"createdBy"`
-	CreatedAt      time.Time       `json:"createdAt"`
+	// SecretID optionally names a Secret Store entry. The Control Plane
+	// decrypts it and sends it as a bearer token; Agents never see the value.
+	SecretID  string    `json:"secretId,omitempty"`
+	CreatedBy string    `json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type Skill struct {

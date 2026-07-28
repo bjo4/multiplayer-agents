@@ -63,7 +63,7 @@ def ensure_account() -> None:
 
 
 def listing(path: str) -> list[dict]:
-    """Return a collection, tolerating the `null` an empty list serializes to."""
+    """Return a collection. The `or []` guards a regression, not current behavior."""
     return api.request("GET", path).get("items") or []
 
 

@@ -36,6 +36,16 @@ for allowed, failed, and denied requests. Empty allowlists deny outbound
 HTTP/HTTPS. Exact hosts, exact host-and-port pairs, and `*.example.com`
 subdomain wildcards are supported.
 
+An SSE MCP server advertises the endpoint its messages are posted to. That value
+is untrusted: it is resolved against the registered base URL and rejected unless
+the scheme and host match, so a compromised server cannot turn the Control Plane
+into a request-forgery pivot. MCP server credentials are decrypted only inside
+the trusted Control Plane and are never visible to the Agent.
+
+The stdio MCP transport is deliberately not executed. Spawning an
+administrator-supplied command inside the Control Plane would place arbitrary
+process execution in the same trust domain as every decrypted tenant secret.
+
 Model Provider and remote MCP endpoints are administrator-controlled,
 platform-mediated outbound destinations. Their credentials and transports
 terminate in the trusted control plane, so the Agent runtime egress list does

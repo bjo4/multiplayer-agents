@@ -25,6 +25,7 @@ FLOWS = [
     "seed",
     "session_flow",
     "mcp_flow",
+    "mcp_sse_flow",
     "management_flow",
     "runtime_policy_flow",
     "durable_command_flow",

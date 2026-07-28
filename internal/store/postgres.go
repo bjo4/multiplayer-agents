@@ -338,16 +338,17 @@ func (p *Postgres) ModelProvider(ctx context.Context, id string) (domain.ModelPr
 
 func (p *Postgres) CreateMCPServer(ctx context.Context, item domain.MCPServer) error {
 	_, err := p.pool.Exec(ctx, `
-		INSERT INTO mcp_servers(id,organization_id,name,transport,endpoint,command,environment,created_by,created_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		INSERT INTO mcp_servers(id,organization_id,name,transport,endpoint,command,environment,secret_id,created_by,created_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::uuid,$9,$10)`,
 		item.ID, item.OrganizationID, item.Name, item.Transport, item.Endpoint,
-		item.Command, item.Environment, item.CreatedBy, item.CreatedAt)
+		item.Command, item.Environment, item.SecretID, item.CreatedBy, item.CreatedAt)
 	return mapPGError(err)
 }
 
 func (p *Postgres) ListMCPServers(ctx context.Context, organizationID string) ([]domain.MCPServer, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id,organization_id,name,transport,endpoint,command,environment,created_by,created_at
+		SELECT id,organization_id,name,transport,endpoint,command,environment,
+		       coalesce(secret_id::text,''),created_by,created_at
 		FROM mcp_servers WHERE organization_id=$1 ORDER BY created_at`, organizationID)
 	if err != nil {
 		return nil, err
@@ -357,7 +358,8 @@ func (p *Postgres) ListMCPServers(ctx context.Context, organizationID string) ([
 	for rows.Next() {
 		var item domain.MCPServer
 		if err := rows.Scan(&item.ID, &item.OrganizationID, &item.Name, &item.Transport,
-			&item.Endpoint, &item.Command, &item.Environment, &item.CreatedBy, &item.CreatedAt); err != nil {
+			&item.Endpoint, &item.Command, &item.Environment, &item.SecretID,
+			&item.CreatedBy, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, item)
@@ -368,10 +370,12 @@ func (p *Postgres) ListMCPServers(ctx context.Context, organizationID string) ([
 func (p *Postgres) MCPServer(ctx context.Context, id string) (domain.MCPServer, error) {
 	var item domain.MCPServer
 	err := p.pool.QueryRow(ctx, `
-		SELECT id,organization_id,name,transport,endpoint,command,environment,created_by,created_at
+		SELECT id,organization_id,name,transport,endpoint,command,environment,
+		       coalesce(secret_id::text,''),created_by,created_at
 		FROM mcp_servers WHERE id=$1`, id).
 		Scan(&item.ID, &item.OrganizationID, &item.Name, &item.Transport,
-			&item.Endpoint, &item.Command, &item.Environment, &item.CreatedBy, &item.CreatedAt)
+			&item.Endpoint, &item.Command, &item.Environment, &item.SecretID,
+			&item.CreatedBy, &item.CreatedAt)
 	return item, mapPGError(err)
 }
 

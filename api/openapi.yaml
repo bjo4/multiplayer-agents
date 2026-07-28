@@ -132,8 +132,12 @@ paths:
         "200": { description: MCP Server list }
     post:
       summary: Register MCP transport metadata
+      description: >-
+        An optional secretId names a Secret Store entry that the Control Plane
+        decrypts and sends as a bearer token on streamable-http and sse calls.
       responses:
         "201": { description: MCP Server registered }
+        "400": { description: "Unknown transport, or a secret from another organization" }
   /api/v1/organizations/{organizationId}/skills:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -384,7 +388,7 @@ paths:
       tags: [agent]
       security:
         - agentToken: []
-      summary: Execute an allowed streamable HTTP MCP tool
+      summary: Execute an allowed streamable HTTP or SSE MCP tool
       requestBody:
         required: true
         content:
@@ -404,7 +408,7 @@ paths:
           description: >-
             Approval required. The response carries approvalId; the Agent waits
             for the durable approval.result command and retries with it.
-        "501": { description: Only the streamable-http transport is executed }
+        "501": { description: The stdio transport is not executed }
 
   # Trusted runtime surface. Only the runtime worker may call these routes.
   /internal/v1/runtime/jobs/claim:

@@ -32,8 +32,8 @@ sessions while retaining a replayable audit trail.
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay
 - Controller handoff UI plus persisted Checkpoint listing and downloads
-- Streamable HTTP MCP `tools/call` execution with Manifest tool allowlists and
-  human approval gates
+- Streamable HTTP and SSE MCP `tools/call` execution with Manifest tool
+  allowlists, human approval gates, and optional encrypted server credentials
 
 The UI exposes Agent-authored status, plans, messages, and tool activity. It
 does not request or store hidden model chain-of-thought.
@@ -179,7 +179,9 @@ the open-source runtime.
 ## Current boundary
 
 The MCP registry, Manifest allow/approval policy, and streamable HTTP
-`tools/call` executor are implemented. SSE and stdio MCP transports remain a
-future sub-phase. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
+`tools/call` executor are implemented for the streamable-http and sse
+transports, including optional Secret Store credentials. stdio MCP servers can
+be registered but are not executed; that transport needs a design that runs the
+process under the runtime worker rather than inside the Control Plane. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
 child Session resume are implemented. OIDC, Kubernetes scheduling, HA, and
 hosted tenant provisioning also remain future deployment milestones.

@@ -82,7 +82,33 @@ MCP Server definitions and immutable Skill versions can be registered and
 referenced from Manifests. Publishing rejects cross-tenant or missing
 references.
 
-The runtime executes `tools/call` against registered streamable HTTP servers.
+### Transports
+
+`streamable-http` servers answer a `tools/call` on the POST response itself.
+`sse` servers use the HTTP+SSE transport: the Control Plane opens the event
+stream, reads the message endpoint from the server's `endpoint` event, posts the
+request there, and matches the reply by JSON-RPC id.
+
+The advertised message endpoint is untrusted input. It is resolved against the
+registered base URL and rejected unless the scheme and host match, so a
+compromised server cannot redirect the Control Plane to another destination.
+
+`stdio` servers can be registered but are not executed. Running an
+administrator-supplied command inside the Control Plane would put arbitrary
+process execution next to every decrypted tenant secret, so that transport is
+waiting on a design that runs the process under the runtime worker instead.
+Calls to a stdio server return `501`.
+
+### Credentials
+
+An MCP Server may carry an optional `secretId`. The Control Plane decrypts it
+and sends it as `Authorization: Bearer <value>` on both the event stream and the
+message post. The value never enters the Agent container, exactly as with
+gateway-mode model providers. A registered secret that cannot be read fails the
+call rather than silently downgrading to an unauthenticated request.
+
+The runtime executes `tools/call` against registered streamable HTTP and SSE
+servers.
 An Agent can call an allowed tool through the Python SDK:
 
 ```python
@@ -103,6 +129,6 @@ server.
 
 Calls emit `mcp.tool.started`, `mcp.tool.completed`, or `mcp.tool.failed` into
 the Session timeline. MCP response content is returned to the Agent and is not
-persisted automatically. SSE and stdio MCP transports are not yet executed.
+persisted automatically.
 As with Provider URLs, hosted deployments should restrict administrator-defined
 MCP endpoints through an outbound proxy and destination allowlist.

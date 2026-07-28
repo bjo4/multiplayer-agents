@@ -62,6 +62,8 @@ export type MCPServer = {
   transport: "streamable-http" | "sse" | "stdio";
   endpoint: string;
   command?: string[];
+  /** Secret Store entry the control plane sends as a bearer token. */
+  secretId?: string;
 };
 
 export type Skill = {
@@ -257,6 +259,7 @@ export const api = {
       transport: "streamable-http" | "sse" | "stdio";
       endpoint: string;
       command?: string[];
+      secretId?: string;
     },
   ) =>
     request<MCPServer>(`/organizations/${organizationId}/mcp-servers`, {
