@@ -1,5 +1,4 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { createRoot } from "react-dom/client";
 import {
   AgentManifest,
   AgentVersion,
@@ -20,9 +19,8 @@ import {
   Workspace,
   api,
 } from "./api";
-import "./styles.css";
 
-const sampleManifest: AgentManifest = {
+export const sampleManifest: AgentManifest = {
   apiVersion: "agent-platform.io/v1alpha1",
   kind: "Agent",
   metadata: { name: "research-report", version: "0.1.0" },
@@ -51,7 +49,7 @@ function useAsyncError() {
   };
 }
 
-function Auth({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
+export function Auth({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
   const [mode, setMode] = useState<"login" | "bootstrap">("bootstrap");
   const [busy, setBusy] = useState(false);
   const { error, clear, capture } = useAsyncError();
@@ -256,7 +254,7 @@ function CreateInline({
   );
 }
 
-function TimelineEvent({
+export function TimelineEvent({
   event,
   onApproval,
   approvalResolved,
@@ -306,7 +304,7 @@ function TimelineEvent({
   );
 }
 
-function SessionModelControl({ session }: { session: Session }) {
+export function SessionModelControl({ session }: { session: Session }) {
   const [items, setItems] = useState<SessionModelSelection[]>([]);
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [drafts, setDrafts] = useState<Record<string, { providerId: string; model: string }>>({});
@@ -417,7 +415,7 @@ function SessionModelControl({ session }: { session: Session }) {
   );
 }
 
-function SessionView({
+export function SessionView({
   sessionId,
   onBack,
   currentUserId,
@@ -864,7 +862,52 @@ function ExtensionSettings({
   );
 }
 
-function AgentRegistrationModal({
+/**
+ * Text field backed by a string array.
+ *
+ * The raw text is held locally and only the parsed array is pushed upward.
+ * Binding the field directly to `array.join(separator)` makes it impossible to
+ * type a separator: the empty trailing entry is filtered away on the same
+ * keystroke, so the character never survives to be displayed.
+ */
+function ListInput({
+  value,
+  separator,
+  multiline,
+  onChange,
+  ...rest
+}: {
+  value: string[];
+  separator: "," | "\n";
+  multiline?: boolean;
+  onChange: (next: string[]) => void;
+  placeholder?: string;
+  rows?: number;
+}) {
+  const display = separator === "," ? ", " : "\n";
+  const parse = (text: string) =>
+    text.split(separator).map((item) => item.trim()).filter(Boolean);
+  const [text, setText] = useState(() => value.join(display));
+  const upstream = value.join(" ");
+
+  // Adopt upstream edits (the JSON tab, a removed binding) without discarding
+  // in-progress typing, which already parses to the same array.
+  useEffect(() => {
+    setText((current) => (parse(current).join(" ") === upstream ? current : value.join(display)));
+  }, [upstream]);
+
+  const props = {
+    ...rest,
+    value: text,
+    onChange: (event: { target: { value: string } }) => {
+      setText(event.target.value);
+      onChange(parse(event.target.value));
+    },
+  };
+  return multiline ? <textarea {...props} /> : <input {...props} />;
+}
+
+export function AgentRegistrationModal({
   organizationId,
   workspaceId,
   initialText,
@@ -991,9 +1034,13 @@ function AgentRegistrationModal({
                 <label>CPU<input type="number" min={0.1} step={0.1} value={draft.runtime.resources.cpus} onChange={(event) => edit((next) => { next.runtime.resources.cpus = Number(event.target.value); })} /></label>
                 <label>Memory (MB)<input type="number" min={64} value={draft.runtime.resources.memoryMB} onChange={(event) => edit((next) => { next.runtime.resources.memoryMB = Number(event.target.value); })} /></label>
                 <label>PID limit<input type="number" min={1} value={draft.runtime.resources.pidsLimit} onChange={(event) => edit((next) => { next.runtime.resources.pidsLimit = Number(event.target.value); })} /></label>
-                <label className="span-two">Command, one argument per line<textarea rows={4} value={(draft.runtime.command ?? []).join("\n")} onChange={(event) => edit((next) => {
-                  next.runtime.command = event.target.value.split("\n").map((value) => value.trim()).filter(Boolean);
-                })} /></label>
+                <label className="span-two">Command, one argument per line<ListInput
+                  multiline
+                  rows={4}
+                  separator={"\n"}
+                  value={draft.runtime.command ?? []}
+                  onChange={(command) => edit((next) => { next.runtime.command = command; })}
+                /></label>
               </div>
             </fieldset>
 
@@ -1096,12 +1143,20 @@ function AgentRegistrationModal({
                     <option value="">Select server</option>
                     {servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
                   </select></label>
-                  <label>Allowed tools<input value={(binding.tools.allow ?? []).join(", ")} onChange={(event) => edit((next) => {
-                    next.mcpServers![index].tools.allow = event.target.value.split(",").map((value) => value.trim()).filter(Boolean);
-                  })} placeholder="search, read" /></label>
-                  <label>Require approval<input value={(binding.tools.requireApproval ?? []).join(", ")} onChange={(event) => edit((next) => {
-                    next.mcpServers![index].tools.requireApproval = event.target.value.split(",").map((value) => value.trim()).filter(Boolean);
-                  })} placeholder="publish, delete" /></label>
+                  <label>Allowed tools<ListInput
+                    separator=","
+                    placeholder="search, read"
+                    value={binding.tools.allow ?? []}
+                    onChange={(allow) => edit((next) => { next.mcpServers![index].tools.allow = allow; })}
+                  /></label>
+                  <label>Require approval<ListInput
+                    separator=","
+                    placeholder="publish, delete"
+                    value={binding.tools.requireApproval ?? []}
+                    onChange={(requireApproval) => edit((next) => {
+                      next.mcpServers![index].tools.requireApproval = requireApproval;
+                    })}
+                  /></label>
                   <button className="icon-button remove" onClick={() => edit((next) => { next.mcpServers = next.mcpServers!.filter((_, itemIndex) => itemIndex !== index); })}>x</button>
                 </div>
               ))}
@@ -1110,14 +1165,11 @@ function AgentRegistrationModal({
             <fieldset>
               <legend>Policy</legend>
               <div className="form-grid two">
-                <label className="span-two">Network egress allowlist<input
-                  value={(draft.network?.egressAllow ?? []).join(", ")}
+                <label className="span-two">Network egress allowlist<ListInput
+                  separator=","
                   placeholder="api.example.com, docs.example.com"
-                  onChange={(event) => edit((next) => {
-                    next.network = {
-                      egressAllow: event.target.value.split(",").map((value) => value.trim()).filter(Boolean),
-                    };
-                  })}
+                  value={draft.network?.egressAllow ?? []}
+                  onChange={(egressAllow) => edit((next) => { next.network = { egressAllow }; })}
                 /></label>
                 <label className="check-label"><input type="checkbox" checked={draft.collaboration.allowIntervention} onChange={(event) => edit((next) => { next.collaboration.allowIntervention = event.target.checked; })} />Allow human intervention</label>
                 <label className="check-label"><input type="checkbox" checked={draft.collaboration.allowHandoff} onChange={(event) => edit((next) => { next.collaboration.allowHandoff = event.target.checked; })} />Allow controller handoff</label>
@@ -1590,7 +1642,7 @@ function Dashboard({ user, onLogout }: { user: User; onLogout: () => void }) {
   );
 }
 
-function App() {
+export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const invitationToken = new URLSearchParams(window.location.search).get("token");
   useEffect(() => {
@@ -1603,5 +1655,3 @@ function App() {
   if (!user) return <Auth onAuthenticated={setUser} />;
   return <Dashboard user={user} onLogout={async () => { await api.logout(); setUser(null); }} />;
 }
-
-createRoot(document.getElementById("root")!).render(<App />);

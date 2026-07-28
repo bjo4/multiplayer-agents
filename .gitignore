@@ -7,6 +7,7 @@ dist/
 node_modules/
 web/node_modules/
 web/dist/
+*.tsbuildinfo
 *.log
 *.tmp
 *.swp
