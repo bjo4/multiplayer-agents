@@ -82,6 +82,12 @@ takes ownership and inspects the existing container:
 
 Recovery never transfers a Docker container to a different Runner host.
 
+A Worker that receives `SIGINT` or `SIGTERM` is shutting down, not timing the
+Agent out. It leaves the Agent container running and the Session non-terminal
+so the replacement Worker can adopt it once the lease expires. Only the
+Manifest's `runtime.timeoutSeconds` elapsing causes a Worker to stop the
+container and fail the Session.
+
 ## Model Gateway
 
 The runtime also injects `AGENT_PLATFORM_MODEL_URL`. The Python SDK's

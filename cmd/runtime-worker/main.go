@@ -146,7 +146,7 @@ func runJob(parent context.Context, log *slog.Logger, client *worker.Client, run
 		return
 	}
 	log.Info("agent container started", "containerId", containerID)
-	monitorJob(ctx, log, client, runtime, cfg, job, false)
+	monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
 }
 
 func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob) {
@@ -185,11 +185,11 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 			log.Error("launch recovered container", "error", err)
 			return
 		}
-		monitorJob(ctx, log, client, runtime, cfg, job, false)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
 	case "running":
-		monitorJob(ctx, log, client, runtime, cfg, job, false)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
 	case "paused":
-		monitorJob(ctx, log, client, runtime, cfg, job, true)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, true)
 	case "exited", "dead":
 		current, getErr := client.Session(ctx, sessionID)
 		if getErr != nil || current.State.Terminal() {
@@ -208,7 +208,11 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 	}
 }
 
-func monitorJob(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob, paused bool) {
+// monitorJob supervises a running Agent container until it exits. ctx carries
+// the Manifest runtime timeout and is derived from parent, which is cancelled
+// when the Worker itself is asked to shut down. The two cancellations mean
+// opposite things, so they must be told apart before touching the container.
+func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob, paused bool) {
 	sessionID := job.Session.ID
 	exit := make(chan struct {
 		code int
@@ -226,6 +230,14 @@ func monitorJob(ctx context.Context, log *slog.Logger, client *worker.Client, ru
 	for {
 		select {
 		case <-ctx.Done():
+			if parent.Err() != nil {
+				// The Worker is shutting down rather than timing the Agent out.
+				// Leave the container running and the Session non-terminal so a
+				// replacement Worker on the same Runner adopts it once the lease
+				// expires. Stopping it here would defeat runtime recovery.
+				log.Info("worker shutting down; leaving container for runtime recovery")
+				return
+			}
 			current, err := client.Session(context.Background(), sessionID)
 			if err == nil && current.WorkerID != cfg.WorkerID {
 				log.Info("runtime ownership lost; leaving container to replacement worker")
