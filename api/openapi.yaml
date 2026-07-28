@@ -23,6 +23,17 @@ paths:
       responses:
         "200": { description: Authenticated }
         "401": { description: Invalid credentials }
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke the current browser session
+      responses:
+        "204": { description: Session revoked }
+  /api/v1/me:
+    get:
+      summary: Describe the currently authenticated user
+      responses:
+        "200": { description: Current user }
+        "401": { description: Not authenticated }
   /api/v1/organizations:
     get:
       summary: List organizations visible to the current user
@@ -66,6 +77,19 @@ paths:
       responses:
         "200": { description: Audit record list }
         "403": { description: Owner or administrator role required }
+  /api/v1/organizations/{organizationId}/workspaces:
+    parameters:
+      - $ref: "#/components/parameters/OrganizationId"
+    get:
+      summary: List organization workspaces
+      responses:
+        "200": { description: Workspace list }
+    post:
+      summary: Create a workspace
+      description: The slug is derived from the name when it is omitted.
+      responses:
+        "201": { description: Workspace created }
+        "403": { description: Write access required }
   /api/v1/organizations/{organizationId}/secrets:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -154,6 +178,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
+  /api/v1/sessions/{sessionId}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: Read a single Session, including its optimistic-concurrency version
+      responses:
+        "200":
+          description: Session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "404": { description: Session not found }
   /api/v1/sessions/{sessionId}/events:
     parameters:
       - $ref: "#/components/parameters/SessionId"
@@ -200,6 +236,13 @@ paths:
       responses:
         "200": { description: Model selection changed }
         "409": { description: Session is terminal }
+  /api/v1/sessions/{sessionId}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: List persisted Session artifacts
+      responses:
+        "200": { description: Artifact list }
   /api/v1/artifacts/{artifactId}/content:
     parameters:
       - in: path
@@ -227,12 +270,229 @@ paths:
       summary: Download persisted checkpoint content
       responses:
         "200": { description: Checkpoint content }
+  /api/v1/approvals/{approvalId}/resolve:
+    parameters:
+      - in: path
+        name: approvalId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Approve or reject a pending Agent approval request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { enum: [approved, rejected] }
+      responses:
+        "200": { description: Approval resolved }
+        "400": { description: Decision must be approved or rejected }
+
+  # Agent Protocol surface. Reached from inside an Agent container using the
+  # per-Session token injected as AGENT_PLATFORM_AGENT_TOKEN. Not a browser API.
+  /agent/v1/sessions/{sessionId}/connect:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Upgrade to the Agent Protocol WebSocket
+      description: >-
+        Carries events, commands, and acknowledgements. The token must be sent
+        in the Authorization header; query string tokens are not supported.
+      responses:
+        "101": { description: Switching protocols }
+        "401": { description: Invalid or expired Agent token }
+  /agent/v1/sessions/{sessionId}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Upload artifact bytes
+      parameters:
+        - in: header
+          name: X-Artifact-Name
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201": { description: Artifact stored }
+        "413": { description: Artifact exceeds the configured size limit }
+  /agent/v1/sessions/{sessionId}/checkpoints:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Upload checkpoint bytes
+      parameters:
+        - in: header
+          name: X-Checkpoint-Format
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201": { description: Checkpoint stored }
+        "413": { description: Checkpoint exceeds the configured size limit }
+  /agent/v1/sessions/{sessionId}/models/{binding}/chat/completions:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+      - in: path
+        name: binding
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Call a Manifest model binding through the Model Gateway
+      description: >-
+        OpenAI-compatible non-streaming chat completion. The Control Plane
+        overwrites any caller-supplied model with the current Session selection
+        and attaches the Provider credential, which never reaches the Agent.
+      responses:
+        "200": { description: Provider chat completion }
+        "403": { description: The binding is not allowed for this Session }
+        "502": { description: Provider or credential unavailable }
+  /agent/v1/sessions/{sessionId}/mcp/{serverId}/tools/{toolName}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+      - in: path
+        name: serverId
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: toolName
+        required: true
+        schema: { type: string }
+    post:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Execute an allowed streamable HTTP MCP tool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                arguments: { type: object, additionalProperties: true }
+                approvalId:
+                  type: string
+                  format: uuid
+                  description: Supplied on the retry that follows an approval.
+      responses:
+        "200": { description: MCP tool result }
+        "403": { description: "Tool not allowed, or approval missing or rejected" }
+        "428":
+          description: >-
+            Approval required. The response carries approvalId; the Agent waits
+            for the durable approval.result command and retries with it.
+        "501": { description: Only the streamable-http transport is executed }
+
+  # Trusted runtime surface. Only the runtime worker may call these routes.
+  /internal/v1/runtime/jobs/claim:
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Claim the next queued Session and lease it to this Worker
+      responses:
+        "200": { description: Runtime job }
+        "204": { description: No queued Session is available }
+  /internal/v1/runtime/jobs/recover:
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Reclaim a Session whose lease expired on this Runner
+      description: Ownership never transfers to a different Runner host.
+      responses:
+        "200": { description: Recovered runtime job }
+        "204": { description: Nothing to recover }
+  /internal/v1/runtime/workers/{workerId}/heartbeat:
+    parameters:
+      - in: path
+        name: workerId
+        required: true
+        schema: { type: string }
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Renew leases for this Worker's non-terminal Sessions
+      responses:
+        "204": { description: Leases renewed }
+  /internal/v1/runtime/sessions/{sessionId}/requeue:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Return a Session to the queue with a new Agent token
+      responses:
+        "200": { description: Session requeued }
+  /internal/v1/runtime/sessions/{sessionId}/state:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Report a runtime-driven Session state transition
+      responses:
+        "200": { description: Session transitioned }
+        "409": { description: Invalid Session state transition }
+  /internal/v1/runtime/sessions/{sessionId}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Read Session state for runtime supervision
+      responses:
+        "200":
+          description: Session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+tags:
+  - name: agent
+    description: Called by Agent containers with a per-Session token.
+  - name: runtime
+    description: Called by the trusted runtime worker with the shared Worker token.
 components:
   securitySchemes:
     browserSession:
       type: apiKey
       in: cookie
       name: agent_platform_session
+    agentToken:
+      type: http
+      scheme: bearer
+      description: Per-Session Agent token injected as AGENT_PLATFORM_AGENT_TOKEN.
+    workerToken:
+      type: http
+      scheme: bearer
+      description: Shared runtime worker token. Trusted callers only.
   parameters:
     OrganizationId:
       in: path
