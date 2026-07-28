@@ -157,6 +157,9 @@ type MCPServer struct {
 	Endpoint       string          `json:"endpoint"`
 	Command        []string        `json:"command,omitempty"`
 	Environment    json.RawMessage `json:"environment,omitempty"`
+	// Image is the container the stdio Command runs in. HTTP transports do not
+	// use it; the Control Plane never executes a command itself.
+	Image string `json:"image,omitempty"`
 	// SecretID optionally names a Secret Store entry. The Control Plane
 	// decrypts it and sends it as a bearer token; Agents never see the value.
 	SecretID  string    `json:"secretId,omitempty"`

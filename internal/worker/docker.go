@@ -69,6 +69,14 @@ func modelControlURL(controlURL string) string {
 	return parsed.String()
 }
 
+func controlHostname(controlURL string) string {
+	parsed, err := url.Parse(modelControlURL(controlURL))
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 func egressProxyURL(controlURL, sessionID, token string) string {
 	parsed, err := url.Parse(modelControlURL(controlURL))
 	if err != nil {

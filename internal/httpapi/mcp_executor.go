@@ -56,9 +56,8 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "mcp_server_not_found", "MCP server was not found.")
 		return
 	}
-	if server.Transport != "streamable-http" && server.Transport != "sse" {
-		writeError(w, http.StatusNotImplemented, "mcp_transport_unsupported",
-			"This runtime executes streamable-http and sse MCP servers. stdio servers are not executed.")
+	if server.Transport != "streamable-http" && server.Transport != "sse" && server.Transport != "stdio" {
+		writeError(w, http.StatusNotImplemented, "mcp_transport_unsupported", "Unsupported MCP transport.")
 		return
 	}
 	var input struct {
@@ -137,9 +136,12 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 
 	var rpcResponse map[string]any
 	var callErr error
-	if server.Transport == "sse" {
+	switch server.Transport {
+	case "stdio":
+		rpcResponse, callErr = s.callMCPOverStdio(r, session, server, credential, requestID, toolName, input.Arguments)
+	case "sse":
 		rpcResponse, callErr = callMCPOverSSE(r.Context(), server, credential, requestID, callPayload)
-	} else {
+	default:
 		rpcResponse, callErr = callMCPOverHTTP(r.Context(), server, credential, callPayload)
 	}
 	if callErr != nil {

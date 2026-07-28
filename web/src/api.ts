@@ -62,6 +62,8 @@ export type MCPServer = {
   transport: "streamable-http" | "sse" | "stdio";
   endpoint: string;
   command?: string[];
+  /** Container the stdio command runs in; unused by the HTTP transports. */
+  image?: string;
   /** Secret Store entry the control plane sends as a bearer token. */
   secretId?: string;
 };
@@ -259,6 +261,7 @@ export const api = {
       transport: "streamable-http" | "sse" | "stdio";
       endpoint: string;
       command?: string[];
+      image?: string;
       secretId?: string;
     },
   ) =>

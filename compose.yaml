@@ -117,6 +117,15 @@ services:
     entrypoint: ["/bin/true"]
     profiles: ["sample"]
 
+  # Built for the e2e suite so the runtime worker has a stdio MCP image to run.
+  # Never started as a service; the worker launches it per tool call.
+  stdio-mcp-server:
+    image: multiplayer-agent-platform/stdio-mcp-server:local
+    build:
+      context: test/e2e/stdio-mcp-server
+    entrypoint: ["/bin/true"]
+    profiles: ["e2e-images"]
+
   # End-to-end fixture only. It serves an OpenAI-compatible catalog and
   # completion route, a streamable HTTP MCP endpoint, and a plain /egress
   # target. It stays on the control network so Agent containers can only

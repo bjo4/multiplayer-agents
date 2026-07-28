@@ -716,6 +716,8 @@ function ExtensionSettings({
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [busy, setBusy] = useState("");
+  // stdio servers are registered with an image and command instead of a URL.
+  const [mcpTransport, setMCPTransport] = useState<MCPServer["transport"]>("streamable-http");
   const { error, capture, clear } = useAsyncError();
 
   const refresh = useCallback(async () => {
@@ -824,14 +826,24 @@ function ExtensionSettings({
                 name: String(data.get("name")),
                 transport: String(data.get("transport")) as "streamable-http" | "sse" | "stdio",
                 endpoint: String(data.get("endpoint")),
+                image: String(data.get("image")) || undefined,
+                command: String(data.get("command")).split(" ").filter(Boolean),
                 secretId: String(data.get("secretId")) || undefined,
               }))}>
               <input name="name" required placeholder="documentation-tools" />
-              <select name="transport" defaultValue="streamable-http">
+              <select name="transport" value={mcpTransport} onChange={(event) => setMCPTransport(event.target.value as MCPServer["transport"])}>
                 <option value="streamable-http">Streamable HTTP</option>
                 <option value="sse">SSE</option>
+                <option value="stdio">stdio</option>
               </select>
-              <input name="endpoint" required type="url" placeholder="https://mcp.example.com/mcp" />
+              {mcpTransport === "stdio" ? (
+                <>
+                  <input name="image" required placeholder="example/mcp-docs:1.4.0" />
+                  <input name="command" required placeholder="mcp-docs --stdio" />
+                </>
+              ) : (
+                <input name="endpoint" required type="url" placeholder="https://mcp.example.com/mcp" />
+              )}
               <select name="secretId" defaultValue="">
                 <option value="">No credential</option>
                 {secrets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}

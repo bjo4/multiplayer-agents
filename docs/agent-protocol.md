@@ -101,13 +101,15 @@ credentials are never exposed to the Agent.
 
 The Python SDK derives the MCP endpoint from `AGENT_PLATFORM_AGENT_URL`.
 Its `mcp_tool_call(server_ref, tool_name, arguments)` method calls a
-streamable HTTP or SSE MCP server bound in the immutable Agent Manifest. The control
+streamable HTTP, SSE, or stdio MCP server bound in the immutable Agent
+Manifest. The control
 plane enforces the tool allowlist and returns a precondition response when
 human approval is required. The SDK waits for the matching durable
 `approval.result`, preserves unrelated commands without acknowledging them
 early, and retries only after approval. MCP credentials are not currently
 attached by the Control Plane from the server's optional Secret reference and
-are never exposed to the Agent. The stdio transport is not executed.
+are never exposed to the Agent. A stdio server runs in a throwaway container
+started by the runtime worker that owns the Session.
 
 Artifact and checkpoint bytes are uploaded over authenticated HTTP endpoints
 adjacent to the WebSocket URL. The Python SDK implements this protocol and

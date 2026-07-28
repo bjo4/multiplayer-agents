@@ -37,8 +37,9 @@ type Server struct {
 	config  config.Config
 	log     *slog.Logger
 	mux     *http.ServeMux
-	objects objectstore.Store
-	secrets *secretbox.Box
+	objects  objectstore.Store
+	secrets  *secretbox.Box
+	mcpExecs *mcpExecQueue
 }
 
 func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger) (*Server, error) {
@@ -53,7 +54,10 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 	if err != nil {
 		return nil, err
 	}
-	server := &Server{store: st, broker: eventBroker, objects: objects, secrets: secrets, config: cfg, log: logger, mux: http.NewServeMux()}
+	server := &Server{
+		store: st, broker: eventBroker, objects: objects, secrets: secrets,
+		config: cfg, log: logger, mux: http.NewServeMux(), mcpExecs: newMCPExecQueue(),
+	}
 	server.routes()
 	return server, nil
 }
@@ -116,6 +120,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /internal/v1/runtime/sessions/{sessionID}/requeue", s.workerAuth(s.runtimeRequeue))
 	s.mux.HandleFunc("POST /internal/v1/runtime/sessions/{sessionID}/state", s.workerAuth(s.runtimeState))
 	s.mux.HandleFunc("GET /internal/v1/runtime/sessions/{sessionID}", s.workerAuth(s.runtimeSession))
+	s.mux.HandleFunc("POST /internal/v1/runtime/mcp/claim", s.workerAuth(s.claimMCPExec))
+	s.mux.HandleFunc("POST /internal/v1/runtime/mcp/{execID}/result", s.workerAuth(s.completeMCPExec))
 }
 
 func (s *Server) withHeaders(next http.Handler) http.Handler {
