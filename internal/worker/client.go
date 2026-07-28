@@ -20,16 +20,23 @@ type Client struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	// longPoll has no client deadline; its calls are bounded by their context.
+	longPoll *http.Client
 }
 
 func NewClient(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"), token: token,
-		http: &http.Client{Timeout: 15 * time.Second},
+		http:     &http.Client{Timeout: 15 * time.Second},
+		longPoll: &http.Client{},
 	}
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input, output any) error {
+	return c.requestWith(ctx, c.http, method, path, input, output)
+}
+
+func (c *Client) requestWith(ctx context.Context, client *http.Client, method, path string, input, output any) error {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -46,7 +53,7 @@ func (c *Client) request(ctx context.Context, method, path string, input, output
 	if input != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := c.http.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return err
 	}
@@ -104,6 +111,33 @@ func (c *Client) Session(ctx context.Context, sessionID string) (domain.Session,
 	var session domain.Session
 	err := c.request(ctx, http.MethodGet, "/internal/v1/runtime/sessions/"+sessionID, nil, &session)
 	return session, err
+}
+
+// ClaimMCPExec long-polls for a stdio MCP tool call the Control Plane has
+// already authorized for a Session this worker owns. Returns ErrNoJob when the
+// poll window closes with nothing to run.
+func (c *Client) ClaimMCPExec(ctx context.Context, workerID string) (StdioToolCall, error) {
+	var call StdioToolCall
+	// Outlives the server's long-poll hold so a quiet window is not an error.
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	err := c.requestWith(ctx, c.longPoll, http.MethodPost, "/internal/v1/runtime/mcp/claim",
+		map[string]string{"workerId": workerID}, &call)
+	return call, err
+}
+
+func (c *Client) CompleteMCPExec(ctx context.Context, execID string, response json.RawMessage, callErr error) error {
+	payload := map[string]any{}
+	if callErr != nil {
+		payload["error"] = callErr.Error()
+	} else {
+		payload["response"] = response
+	}
+	err := c.request(ctx, http.MethodPost, "/internal/v1/runtime/mcp/"+execID+"/result", payload, nil)
+	if errors.Is(err, ErrNoJob) {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) State(ctx context.Context, sessionID, workerID string, state domain.SessionState, message string) (domain.Session, error) {

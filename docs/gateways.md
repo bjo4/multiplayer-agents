@@ -93,22 +93,51 @@ The advertised message endpoint is untrusted input. It is resolved against the
 registered base URL and rejected unless the scheme and host match, so a
 compromised server cannot redirect the Control Plane to another destination.
 
-`stdio` servers can be registered but are not executed. Running an
-administrator-supplied command inside the Control Plane would put arbitrary
-process execution next to every decrypted tenant secret, so that transport is
-waiting on a design that runs the process under the runtime worker instead.
-Calls to a stdio server return `501`.
+`stdio` servers run as a command inside a container on the runner host.
+Registration therefore requires the `image` the `command` runs in:
+
+```json
+{
+  "name": "documentation-tools",
+  "transport": "stdio",
+  "image": "example/mcp-docs:1.4.0",
+  "command": ["mcp-docs", "--stdio"],
+  "environment": {"DOCS_ROOT": "/srv/docs"}
+}
+```
+
+The Control Plane authorizes the call but never spawns the process: it holds
+every decrypted tenant secret, and arbitrary process execution does not belong
+in that trust domain. The call is handed to the runtime worker that already
+owns the Session's container, which runs it and reports the result back.
+
+Each call gets its own throwaway container. Tool calls can be individually
+approved, so a process that outlived a call could carry side effects from an
+approved call into a rejected one; a per-call container makes the approved call
+the unit of isolation. The cost is container startup latency on every call.
+
+The container is unprivileged, read-only, capability-dropped, and resource
+capped (`MCP_STDIO_MEMORY_MB`, `MCP_STDIO_CPUS`, `MCP_STDIO_PIDS_LIMIT` on the
+worker). It joins the internal runtime network with the calling Session's
+egress proxy, so the Agent Manifest's `network.egressAllow` governs the tool
+server exactly as it governs the Agent.
+
+The worker performs the MCP `initialize` handshake before each `tools/call`, so
+servers that refuse uninitialized calls work unchanged.
 
 ### Credentials
 
-An MCP Server may carry an optional `secretId`. The Control Plane decrypts it
-and sends it as `Authorization: Bearer <value>` on both the event stream and the
-message post. The value never enters the Agent container, exactly as with
-gateway-mode model providers. A registered secret that cannot be read fails the
-call rather than silently downgrading to an unauthenticated request.
+An MCP Server may carry an optional `secretId`. For the HTTP transports the
+Control Plane decrypts it and sends it as `Authorization: Bearer <value>` on
+both the event stream and the message post. For stdio it is delivered to the
+tool container as the `MCP_CREDENTIAL` environment variable, never as a command
+argument, so it does not appear in the runner's process list.
 
-The runtime executes `tools/call` against registered streamable HTTP and SSE
-servers.
+The value never enters the Agent container, exactly as with gateway-mode model
+providers. A registered secret that cannot be read fails the call rather than
+silently downgrading to an unauthenticated request.
+
+The runtime executes `tools/call` against all three registered transports.
 An Agent can call an allowed tool through the Python SDK:
 
 ```python

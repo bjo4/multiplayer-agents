@@ -92,7 +92,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build images
-        run: docker compose --profile sample --profile e2e build
+        run: docker compose --profile sample --profile e2e --profile e2e-images build
       - name: Start stack
         run: docker compose --profile e2e up -d --wait
       - name: End-to-end flows
@@ -102,4 +102,4 @@ jobs:
         run: docker compose --profile e2e logs --no-color --tail 400
       - name: Tear down
         if: always()
-        run: docker compose --profile sample --profile e2e down -v
+        run: docker compose --profile sample --profile e2e --profile e2e-images down -v

@@ -28,6 +28,7 @@ type settings struct {
 	HeartbeatEvery  time.Duration
 	LeaseSeconds    int
 	MaxConcurrent   int
+	StdioLimits     worker.StdioLimits
 }
 
 func loadSettings() settings {
@@ -47,7 +48,28 @@ func loadSettings() settings {
 		HeartbeatEvery:  5 * time.Second,
 		LeaseSeconds:    20,
 		MaxConcurrent:   concurrent,
+		// MCP servers are not described by an Agent Manifest, so the runner
+		// applies its own ceiling to their containers.
+		StdioLimits: worker.StdioLimits{
+			MemoryMB:  envInt("MCP_STDIO_MEMORY_MB", 256),
+			CPUs:      envFloat("MCP_STDIO_CPUS", 0.5),
+			PIDsLimit: envInt("MCP_STDIO_PIDS_LIMIT", 128),
+		},
 	}
+}
+
+func envInt(key string, fallback int) int {
+	if value, err := strconv.Atoi(os.Getenv(key)); err == nil && value > 0 {
+		return value
+	}
+	return fallback
+}
+
+func envFloat(key string, fallback float64) float64 {
+	if value, err := strconv.ParseFloat(os.Getenv(key), 64); err == nil && value > 0 {
+		return value
+	}
+	return fallback
 }
 
 func env(key, fallback string) string {
@@ -70,6 +92,7 @@ func main() {
 	semaphore := make(chan struct{}, cfg.MaxConcurrent)
 	log.Info("runtime worker started", "workerId", cfg.WorkerID, "runnerId", cfg.RunnerID, "maxConcurrent", cfg.MaxConcurrent)
 	go heartbeat(ctx, log, client, cfg)
+	go mcpToolLoop(ctx, log, client, runtime, cfg)
 	for {
 		select {
 		case <-ctx.Done():
@@ -117,6 +140,45 @@ func heartbeat(ctx context.Context, log *slog.Logger, client *worker.Client, cfg
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// mcpToolLoop runs stdio MCP tool calls that the Control Plane has authorized
+// for Sessions this Worker owns. The Control Plane holds every decrypted tenant
+// secret, so it delegates process execution here rather than spawning an
+// administrator-supplied command itself.
+func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		call, err := client.ClaimMCPExec(ctx, cfg.WorkerID)
+		if errors.Is(err, worker.ErrNoJob) {
+			continue
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("claim mcp tool call", "error", err)
+				time.Sleep(cfg.PollInterval)
+			}
+			continue
+		}
+		go func() {
+			entry := log.With("sessionId", call.SessionID, "mcpServerId", call.ServerID, "execId", call.ID)
+			response, runErr := runtime.RunStdioTool(ctx, call, cfg.StdioLimits)
+			if runErr != nil {
+				entry.Warn("stdio mcp tool call failed", "error", runErr)
+			} else {
+				entry.Info("stdio mcp tool call completed")
+			}
+			// Report on a detached context so a shutdown mid-call still frees
+			// the waiting Agent request instead of leaving it to time out.
+			reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			if err := client.CompleteMCPExec(reportCtx, call.ID, response, runErr); err != nil {
+				entry.Warn("report mcp tool result", "error", err)
+			}
+		}()
 	}
 }
 

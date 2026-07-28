@@ -20,9 +20,9 @@ sample:
 # fixture organization, and runs every flow. Pass FLOWS="session_flow" to run a
 # subset.
 e2e:
-	docker compose --profile sample --profile e2e build
+	docker compose --profile sample --profile e2e --profile e2e-images build
 	docker compose --profile e2e up -d --wait
 	python test/e2e/run_all.py $(FLOWS)
 
 e2e-down:
-	docker compose --profile sample --profile e2e down -v
+	docker compose --profile sample --profile e2e --profile e2e-images down -v

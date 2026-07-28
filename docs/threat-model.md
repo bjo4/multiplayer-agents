@@ -42,9 +42,14 @@ the scheme and host match, so a compromised server cannot turn the Control Plane
 into a request-forgery pivot. MCP server credentials are decrypted only inside
 the trusted Control Plane and are never visible to the Agent.
 
-The stdio MCP transport is deliberately not executed. Spawning an
-administrator-supplied command inside the Control Plane would place arbitrary
-process execution in the same trust domain as every decrypted tenant secret.
+The Control Plane never spawns an administrator-supplied process: that would
+place arbitrary process execution in the same trust domain as every decrypted
+tenant secret. A stdio MCP server is authorized in the Control Plane and
+executed by the runtime worker, in an unprivileged read-only container that is
+resource capped, joined to the internal runtime network behind the calling
+Session's egress proxy, and destroyed after the single call. Its image is
+administrator-supplied and shares the runner kernel, so the Docker isolation
+caveat above applies to it as well.
 
 Model Provider and remote MCP endpoints are administrator-controlled,
 platform-mediated outbound destinations. Their credentials and transports

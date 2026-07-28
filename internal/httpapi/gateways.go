@@ -297,6 +297,7 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 		Command     []string        `json:"command"`
 		Environment json.RawMessage `json:"environment"`
 		SecretID    string          `json:"secretId"`
+		Image       string          `json:"image"`
 	}
 	if !decodeJSON(w, r, &input, s.config.MaxRequestBytes) {
 		return
@@ -318,6 +319,12 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_mcp_server", "Name and transport endpoint or command are required.")
 		return
 	}
+	// A stdio command has to run somewhere. The runtime worker executes it in
+	// this image; the Control Plane never spawns a process itself.
+	if input.Transport == "stdio" && strings.TrimSpace(input.Image) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_mcp_server", "A stdio MCP server requires the container image its command runs in.")
+		return
+	}
 	if len(input.Environment) == 0 {
 		input.Environment = json.RawMessage(`{}`)
 	}
@@ -328,6 +335,7 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 		ID: uuid.NewString(), OrganizationID: orgID, Name: strings.TrimSpace(input.Name),
 		Transport: input.Transport, Endpoint: strings.TrimSpace(input.Endpoint),
 		Command: input.Command, Environment: input.Environment, SecretID: input.SecretID,
+		Image:     strings.TrimSpace(input.Image),
 		CreatedBy: currentUser(r).ID, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.store.CreateMCPServer(r.Context(), item); err != nil {

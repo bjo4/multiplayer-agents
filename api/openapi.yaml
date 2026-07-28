@@ -134,10 +134,15 @@ paths:
       summary: Register MCP transport metadata
       description: >-
         An optional secretId names a Secret Store entry that the Control Plane
-        decrypts and sends as a bearer token on streamable-http and sse calls.
+        decrypts; HTTP transports receive it as a bearer token and stdio servers
+        as the MCP_CREDENTIAL environment variable. A stdio server also requires
+        the image its command runs in.
       responses:
         "201": { description: MCP Server registered }
-        "400": { description: "Unknown transport, or a secret from another organization" }
+        "400":
+          description: >-
+            Unknown transport, a stdio server without an image, or a secret from
+            another organization.
   /api/v1/organizations/{organizationId}/skills:
     parameters:
       - $ref: "#/components/parameters/OrganizationId"
@@ -388,7 +393,7 @@ paths:
       tags: [agent]
       security:
         - agentToken: []
-      summary: Execute an allowed streamable HTTP or SSE MCP tool
+      summary: Execute an allowed MCP tool
       requestBody:
         required: true
         content:
@@ -408,7 +413,7 @@ paths:
           description: >-
             Approval required. The response carries approvalId; the Agent waits
             for the durable approval.result command and retries with it.
-        "501": { description: The stdio transport is not executed }
+        "501": { description: Unsupported MCP transport }
 
   # Trusted runtime surface. Only the runtime worker may call these routes.
   /internal/v1/runtime/jobs/claim:
@@ -478,6 +483,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
+  /internal/v1/runtime/mcp/claim:
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Long-poll for an authorized stdio MCP tool call
+      description: >-
+        Returns only calls belonging to Sessions this worker owns. The Control
+        Plane authorizes the call; the worker runs the command in a throwaway
+        container because the Control Plane never spawns processes.
+      responses:
+        "200": { description: Authorized stdio tool call }
+        "204": { description: Nothing to run before the poll window closed }
+  /internal/v1/runtime/mcp/{execId}/result:
+    parameters:
+      - in: path
+        name: execId
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [runtime]
+      security:
+        - workerToken: []
+      summary: Report the outcome of a stdio MCP tool call
+      responses:
+        "204": { description: Result delivered to the waiting Agent request }
+        "404": { description: The caller already gave up on this call }
 tags:
   - name: agent
     description: Called by Agent containers with a per-Session token.
