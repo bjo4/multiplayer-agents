@@ -79,7 +79,7 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) createModelProvider(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +133,7 @@ func (s *Server) listModelProviders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +184,7 @@ func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "provider_error", "The provider returned an invalid model catalog.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": catalog.Data})
+	writeList(w, catalog.Data)
 }
 
 func (s *Server) sessionModels(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +220,7 @@ func (s *Server) sessionModels(w http.ResponseWriter, r *http.Request) {
 			"defaultModel": binding.Model, "updatedAt": selection.UpdatedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) switchSessionModel(w http.ResponseWriter, r *http.Request) {
@@ -296,6 +296,7 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 		Endpoint    string          `json:"endpoint"`
 		Command     []string        `json:"command"`
 		Environment json.RawMessage `json:"environment"`
+		SecretID    string          `json:"secretId"`
 	}
 	if !decodeJSON(w, r, &input, s.config.MaxRequestBytes) {
 		return
@@ -303,6 +304,13 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 	if input.Transport != "streamable-http" && input.Transport != "sse" && input.Transport != "stdio" {
 		writeError(w, http.StatusBadRequest, "invalid_mcp_server", "Transport must be streamable-http, sse, or stdio.")
 		return
+	}
+	if input.SecretID != "" {
+		secret, err := s.store.Secret(r.Context(), input.SecretID)
+		if err != nil || secret.OrganizationID != orgID {
+			writeError(w, http.StatusBadRequest, "invalid_mcp_server", "The selected secret does not belong to this organization.")
+			return
+		}
 	}
 	if strings.TrimSpace(input.Name) == "" ||
 		(input.Transport == "stdio" && len(input.Command) == 0) ||
@@ -319,7 +327,7 @@ func (s *Server) createMCPServer(w http.ResponseWriter, r *http.Request) {
 	item := domain.MCPServer{
 		ID: uuid.NewString(), OrganizationID: orgID, Name: strings.TrimSpace(input.Name),
 		Transport: input.Transport, Endpoint: strings.TrimSpace(input.Endpoint),
-		Command: input.Command, Environment: input.Environment,
+		Command: input.Command, Environment: input.Environment, SecretID: input.SecretID,
 		CreatedBy: currentUser(r).ID, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.store.CreateMCPServer(r.Context(), item); err != nil {
@@ -340,7 +348,7 @@ func (s *Server) listMCPServers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) createSkill(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +394,7 @@ func (s *Server) listSkills(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) agentModelCompletion(w http.ResponseWriter, r *http.Request) {

@@ -824,6 +824,7 @@ function ExtensionSettings({
                 name: String(data.get("name")),
                 transport: String(data.get("transport")) as "streamable-http" | "sse" | "stdio",
                 endpoint: String(data.get("endpoint")),
+                secretId: String(data.get("secretId")) || undefined,
               }))}>
               <input name="name" required placeholder="documentation-tools" />
               <select name="transport" defaultValue="streamable-http">
@@ -831,6 +832,10 @@ function ExtensionSettings({
                 <option value="sse">SSE</option>
               </select>
               <input name="endpoint" required type="url" placeholder="https://mcp.example.com/mcp" />
+              <select name="secretId" defaultValue="">
+                <option value="">No credential</option>
+                {secrets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
               <button className="secondary wide" disabled={busy === "mcp"}>Register MCP server</button>
             </form>
           </section>

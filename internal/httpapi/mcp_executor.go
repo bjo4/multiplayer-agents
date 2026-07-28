@@ -1,12 +1,18 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
@@ -50,8 +56,9 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "mcp_server_not_found", "MCP server was not found.")
 		return
 	}
-	if server.Transport != "streamable-http" {
-		writeError(w, http.StatusNotImplemented, "mcp_transport_unsupported", "This runtime currently executes streamable-http MCP servers.")
+	if server.Transport != "streamable-http" && server.Transport != "sse" {
+		writeError(w, http.StatusNotImplemented, "mcp_transport_unsupported",
+			"This runtime executes streamable-http and sse MCP servers. stdio servers are not executed.")
 		return
 	}
 	var input struct {
@@ -110,6 +117,12 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	credential, ok := s.mcpCredential(w, r, server)
+	if !ok {
+		return
+	}
+	defer zeroBytes(credential)
+
 	requestID := uuid.NewString()
 	callPayload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": requestID, "method": "tools/call",
@@ -117,37 +130,21 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 	})
 	started, _ := json.Marshal(map[string]any{
 		"serverId": serverID, "serverName": server.Name, "toolName": toolName,
+		"transport": server.Transport,
 	})
 	_, _ = s.appendEvent(r.Context(), session.ID, "mcp.tool.started",
 		domain.EventActor{Type: "system"}, started, "")
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, server.Endpoint, bytes.NewReader(callPayload))
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "mcp_request_failed", err.Error())
-		return
-	}
-	upstream.Header.Set("Content-Type", "application/json")
-	upstream.Header.Set("Accept", "application/json")
-	response, err := (&http.Client{Timeout: 60 * time.Second}).Do(upstream)
-	if err != nil {
-		s.recordMCPFailure(r, session.ID, serverID, toolName, "MCP server request failed.")
-		writeError(w, http.StatusBadGateway, "mcp_server_error", "MCP server request failed.")
-		return
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
-	if err != nil || !json.Valid(body) {
-		s.recordMCPFailure(r, session.ID, serverID, toolName, "MCP server returned invalid JSON.")
-		writeError(w, http.StatusBadGateway, "mcp_server_error", "MCP server returned invalid JSON.")
-		return
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		s.recordMCPFailure(r, session.ID, serverID, toolName, fmt.Sprintf("MCP server returned status %d.", response.StatusCode))
-		writeError(w, http.StatusBadGateway, "mcp_server_error", fmt.Sprintf("MCP server returned status %d.", response.StatusCode))
-		return
-	}
+
 	var rpcResponse map[string]any
-	if err := json.Unmarshal(body, &rpcResponse); err != nil {
-		writeError(w, http.StatusBadGateway, "mcp_server_error", "MCP server returned invalid JSON.")
+	var callErr error
+	if server.Transport == "sse" {
+		rpcResponse, callErr = callMCPOverSSE(r.Context(), server, credential, requestID, callPayload)
+	} else {
+		rpcResponse, callErr = callMCPOverHTTP(r.Context(), server, credential, callPayload)
+	}
+	if callErr != nil {
+		s.recordMCPFailure(r, session.ID, serverID, toolName, callErr.Error())
+		writeError(w, http.StatusBadGateway, "mcp_server_error", callErr.Error())
 		return
 	}
 	if rpcError, exists := rpcResponse["error"]; exists {
@@ -162,6 +159,223 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.appendEvent(r.Context(), session.ID, "mcp.tool.completed",
 		domain.EventActor{Type: "system"}, completed, "")
 	writeJSON(w, http.StatusOK, rpcResponse)
+}
+
+const mcpCallTimeout = 60 * time.Second
+
+// mcpCredential decrypts the server's optional Secret Store reference inside
+// the trusted Control Plane. A registered but unreadable secret is an error
+// rather than a silent downgrade to an unauthenticated call.
+func (s *Server) mcpCredential(w http.ResponseWriter, r *http.Request, server domain.MCPServer) ([]byte, bool) {
+	if server.SecretID == "" {
+		return nil, true
+	}
+	secret, err := s.store.Secret(r.Context(), server.SecretID)
+	if err != nil || secret.OrganizationID != server.OrganizationID {
+		writeError(w, http.StatusBadGateway, "mcp_credential_unavailable", "The MCP credential is unavailable.")
+		return nil, false
+	}
+	value, err := s.secrets.Decrypt(secret.Ciphertext, secret.OrganizationID+":"+secret.ID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "mcp_credential_unavailable", "The MCP credential could not be decrypted.")
+		return nil, false
+	}
+	return value, true
+}
+
+func applyMCPCredential(request *http.Request, credential []byte) {
+	if len(credential) > 0 {
+		request.Header.Set("Authorization", "Bearer "+string(credential))
+	}
+}
+
+func decodeRPC(body []byte) (map[string]any, error) {
+	var rpcResponse map[string]any
+	if err := json.Unmarshal(body, &rpcResponse); err != nil {
+		return nil, errors.New("MCP server returned invalid JSON.")
+	}
+	return rpcResponse, nil
+}
+
+// callMCPOverHTTP performs a streamable HTTP tools/call: a single POST whose
+// body carries the JSON-RPC response.
+func callMCPOverHTTP(ctx context.Context, server domain.MCPServer, credential, payload []byte) (map[string]any, error) {
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, server.Endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, errors.New("MCP server request could not be built.")
+	}
+	upstream.Header.Set("Content-Type", "application/json")
+	upstream.Header.Set("Accept", "application/json")
+	applyMCPCredential(upstream, credential)
+
+	response, err := (&http.Client{Timeout: mcpCallTimeout}).Do(upstream)
+	if err != nil {
+		return nil, errors.New("MCP server request failed.")
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil || !json.Valid(body) {
+		return nil, errors.New("MCP server returned invalid JSON.")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("MCP server returned status %d.", response.StatusCode)
+	}
+	return decodeRPC(body)
+}
+
+// resolveMCPMessageEndpoint resolves the URI advertised by an SSE server's
+// `endpoint` event against the administrator-configured base URL.
+//
+// The advertised value is untrusted: a compromised MCP server could point it at
+// an internal address and use the Control Plane as an SSRF pivot. Only the path
+// and query may differ, so the request cannot leave the registered origin.
+func resolveMCPMessageEndpoint(base, advertised string) (string, error) {
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		return "", errors.New("MCP server endpoint is not a valid URL.")
+	}
+	target, err := url.Parse(strings.TrimSpace(advertised))
+	if err != nil {
+		return "", errors.New("MCP server advertised an invalid message endpoint.")
+	}
+	resolved := baseURL.ResolveReference(target)
+	if resolved.Scheme != baseURL.Scheme || resolved.Host != baseURL.Host {
+		return "", errors.New("MCP server advertised a message endpoint outside its registered origin.")
+	}
+	return resolved.String(), nil
+}
+
+// callMCPOverSSE performs a tools/call over the HTTP+SSE transport: open the
+// event stream, learn the message endpoint from its first `endpoint` event,
+// POST the request there, then read the stream until the matching id arrives.
+func callMCPOverSSE(ctx context.Context, server domain.MCPServer, credential []byte, requestID string, payload []byte) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, mcpCallTimeout)
+	defer cancel()
+
+	stream, err := http.NewRequestWithContext(ctx, http.MethodGet, server.Endpoint, nil)
+	if err != nil {
+		return nil, errors.New("MCP server request could not be built.")
+	}
+	stream.Header.Set("Accept", "text/event-stream")
+	stream.Header.Set("Cache-Control", "no-cache")
+	applyMCPCredential(stream, credential)
+
+	// No client timeout: the stream is long-lived and bounded by ctx instead.
+	response, err := (&http.Client{}).Do(stream)
+	if err != nil {
+		return nil, errors.New("MCP server event stream could not be opened.")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("MCP server returned status %d.", response.StatusCode)
+	}
+
+	posted := make(chan error, 1)
+	var postOnce sync.Once
+	for event, err := range sseEvents(response.Body) {
+		if err != nil {
+			return nil, err
+		}
+		switch event.name {
+		case "endpoint":
+			target, resolveErr := resolveMCPMessageEndpoint(server.Endpoint, event.data)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			postOnce.Do(func() {
+				// Posted concurrently so a server that answers before the POST
+				// completes cannot deadlock against our own stream reader.
+				go func() { posted <- postMCPMessage(ctx, target, credential, payload) }()
+			})
+		case "message", "":
+			rpcResponse, decodeErr := decodeRPC([]byte(event.data))
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if id, _ := rpcResponse["id"].(string); id == requestID {
+				return rpcResponse, nil
+			}
+		}
+		select {
+		case postErr := <-posted:
+			if postErr != nil {
+				return nil, postErr
+			}
+		default:
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("MCP server did not answer before the timeout.")
+	}
+	return nil, errors.New("MCP server closed the event stream without answering.")
+}
+
+func postMCPMessage(ctx context.Context, target string, credential, payload []byte) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		return errors.New("MCP server request could not be built.")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	applyMCPCredential(request, credential)
+
+	response, err := (&http.Client{Timeout: mcpCallTimeout}).Do(request)
+	if err != nil {
+		return errors.New("MCP server request failed.")
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 2<<20))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("MCP server returned status %d.", response.StatusCode)
+	}
+	return nil
+}
+
+type sseEvent struct {
+	name string
+	data string
+}
+
+// sseEvents decodes a text/event-stream into discrete events. Only the fields
+// this transport needs are interpreted; comments, ids, and retry hints are
+// skipped. The stream is size-bounded so a hostile server cannot exhaust memory.
+func sseEvents(body io.Reader) iter.Seq2[sseEvent, error] {
+	return func(yield func(sseEvent, error) bool) {
+		scanner := bufio.NewScanner(io.LimitReader(body, 8<<20))
+		scanner.Buffer(make([]byte, 0, 64<<10), 2<<20)
+		var event sseEvent
+		var data []string
+		for scanner.Scan() {
+			line := strings.TrimSuffix(scanner.Text(), "\r")
+			if line == "" {
+				if len(data) > 0 {
+					event.data = strings.Join(data, "\n")
+					if !yield(event, nil) {
+						return
+					}
+				}
+				event, data = sseEvent{}, nil
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			field, value, found := strings.Cut(line, ":")
+			if !found {
+				field, value = line, ""
+			}
+			value = strings.TrimPrefix(value, " ")
+			switch field {
+			case "event":
+				event.name = value
+			case "data":
+				data = append(data, value)
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			yield(sseEvent{}, errors.New("MCP server event stream failed."))
+		}
+	}
 }
 
 func (s *Server) recordMCPFailure(r *http.Request, sessionID, serverID, toolName, message string) {
