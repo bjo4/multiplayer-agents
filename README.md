@@ -104,15 +104,42 @@ go test ./...
 go run ./cmd/control-plane
 
 cd web
-npm install
+npm ci          # package-lock.json pins the toolchain; use npm ci, not install
+npm run lint    # tsc project typecheck
+npm test        # vitest + jsdom component and API tests
 npm run build
 
 python -m pip install -e './sdk/python[test]'
 pytest sdk/python
 ```
 
+`web/src/main.tsx` only mounts the application; the components live in
+`web/src/app.tsx` so they can be rendered under test.
+
 Without `DATABASE_URL`, `NATS_URL`, or `OBJECT_STORE_ENDPOINT`, the control
 plane uses in-memory data, an in-process broker, and local object files.
+
+### End-to-end tests
+
+The end-to-end flows drive a live Docker stack: model gateway, MCP approval
+gate, organization management, egress policy, checkpoint resume, durable
+command replay, and worker recovery.
+
+```bash
+make e2e                      # build, start, seed, run every flow
+make e2e FLOWS="mcp_flow"     # run a subset
+make e2e-down                 # stop and remove the stack
+```
+
+`make e2e` adds an `e2e` Compose profile carrying an OpenAI-compatible mock
+Provider that also serves an MCP endpoint and a plain egress target. It stays
+on the control network, so Agent containers can reach it only through the
+policy proxy. `test/e2e/seed.py` creates the fixture organization, workspace,
+secret, and Provider, and is safe to re-run.
+
+Two flows are disruptive by design and run last: `durable_command_flow`
+detaches a container from the runtime network, and `recovery_flow` restarts the
+control plane and the runtime worker.
 
 ## Runtime sandbox
 

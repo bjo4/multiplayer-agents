@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 
 import session_flow as api
 
 
-DOCKER_EXE = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
-RUNTIME_NETWORK = "agent-platform-runtime"
+DOCKER_EXE = os.environ.get("DOCKER_BIN", "docker")
+RUNTIME_NETWORK = os.environ.get("RUNTIME_NETWORK", "agent-platform-runtime")
 
 
 def docker(*arguments: str) -> None:
