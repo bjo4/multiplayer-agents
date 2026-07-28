@@ -210,6 +210,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// writeList renders a collection response. A nil slice marshals to null, which
+// every client would otherwise have to guard against, so empty collections are
+// normalized to [] here rather than in each store method.
+func writeList[T any](w http.ResponseWriter, items []T) {
+	if items == nil {
+		items = []T{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
@@ -370,7 +380,7 @@ func (s *Server) listOrganizations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) listOrganizationMembers(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +393,7 @@ func (s *Server) listOrganizationMembers(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "members_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +412,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "audit_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
@@ -515,7 +525,7 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) createAgentVersion(w http.ResponseWriter, r *http.Request) {
@@ -610,7 +620,7 @@ func (s *Server) listAgentVersions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -698,7 +708,7 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) authorizedSession(w http.ResponseWriter, r *http.Request, write bool) (domain.Session, bool) {
@@ -733,7 +743,7 @@ func (s *Server) sessionEvents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, statusForError(err), "events_failed", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": events})
+		writeList(w, events)
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -949,7 +959,7 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "artifacts_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
@@ -962,7 +972,7 @@ func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "checkpoints_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeList(w, items)
 }
 
 func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
