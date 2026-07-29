@@ -32,6 +32,7 @@ sessions while retaining a replayable audit trail.
 - Live per-Session Provider and model switching with immutable defaults
 - Runtime leases with same-Runner Worker restart recovery
 - Horizontally scalable Control Plane with a shared PostgreSQL tool-call queue
+- Pluggable runtime backend: Docker containers or Kubernetes Pods
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay
 - Controller handoff UI plus persisted Checkpoint listing and downloads
@@ -98,6 +99,7 @@ See [Agent Protocol](docs/agent-protocol.md),
 [Gateways and extensions](docs/gateways.md),
 [Authentication](docs/authentication.md),
 [High availability](docs/high-availability.md),
+[Kubernetes](docs/kubernetes.md),
 [Threat Model](docs/threat-model.md), the
 [OpenAPI contract](api/openapi.yaml), and the
 [Manifest JSON Schema](schemas/agent-manifest.schema.json).
@@ -189,5 +191,7 @@ optional Secret Store credentials. stdio servers run in a per-call container
 launched by the runtime worker, never by the Control Plane. OIDC single sign-on
 is implemented; SAML, SCIM, and per-organization identity providers are not. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
 child Session resume are implemented. Several Control Plane instances can run over one PostgreSQL, NATS, and object
-store; see [High availability](docs/high-availability.md). Kubernetes scheduling
-and hosted tenant provisioning remain future deployment milestones.
+store; see [High availability](docs/high-availability.md). Agent Sessions run as
+Docker containers or Kubernetes Pods; see [Kubernetes](docs/kubernetes.md) for
+what that backend cannot yet do. Hosted tenant provisioning remains a future
+milestone.

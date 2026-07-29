@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os/exec"
@@ -13,20 +12,17 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/domain"
 )
 
-var ErrContainerNotFound = errors.New("agent container not found")
-
-type ContainerState struct {
-	Status   string `json:"Status"`
-	Running  bool   `json:"Running"`
-	Paused   bool   `json:"Paused"`
-	ExitCode int    `json:"ExitCode"`
-}
-
 type Docker struct {
 	Binary         string
 	RuntimeNetwork string
 	ControlURL     string
 	InitImage      string
+}
+
+// Capabilities reports the Docker runtime's full feature set: it freezes
+// containers with the cgroup freezer and can attach stdio for MCP tools.
+func (d Docker) Capabilities() Capabilities {
+	return Capabilities{Pause: true, StdioTools: true}
 }
 
 func (d Docker) command(ctx context.Context, args ...string) ([]byte, error) {

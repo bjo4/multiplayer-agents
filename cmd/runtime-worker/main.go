@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +25,8 @@ type settings struct {
 	RunnerID        string
 	RuntimeNetwork  string
 	DockerBinary    string
+	Provider        string
+	Kubernetes      worker.KubernetesConfig
 	PollInterval    time.Duration
 	HeartbeatEvery  time.Duration
 	LeaseSeconds    int
@@ -44,6 +47,14 @@ func loadSettings() settings {
 		RunnerID:        env("RUNNER_ID", "local-docker"),
 		RuntimeNetwork:  env("RUNTIME_NETWORK", "agent-platform-runtime"),
 		DockerBinary:    env("DOCKER_BINARY", "docker"),
+		Provider:        strings.ToLower(env("RUNTIME_PROVIDER", "docker")),
+		Kubernetes: worker.KubernetesConfig{
+			APIURL:             os.Getenv("KUBERNETES_API_URL"),
+			Token:              os.Getenv("KUBERNETES_TOKEN"),
+			CACert:             []byte(os.Getenv("KUBERNETES_CA_CERT")),
+			Namespace:          os.Getenv("RUNTIME_NAMESPACE"),
+			InsecureSkipVerify: envBoolean("KUBERNETES_INSECURE_SKIP_VERIFY", false),
+		},
 		PollInterval:    2 * time.Second,
 		HeartbeatEvery:  5 * time.Second,
 		LeaseSeconds:    20,
@@ -72,6 +83,14 @@ func envFloat(key string, fallback float64) float64 {
 	return fallback
 }
 
+func envBoolean(key string, fallback bool) bool {
+	value, err := strconv.ParseBool(os.Getenv(key))
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
@@ -83,14 +102,16 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := loadSettings()
 	client := worker.NewClient(cfg.ControlPlaneURL, cfg.WorkerToken)
-	runtime := worker.Docker{
-		Binary: cfg.DockerBinary, RuntimeNetwork: cfg.RuntimeNetwork, ControlURL: cfg.AgentControlURL,
-		InitImage: env("RUNTIME_INIT_IMAGE", "alpine:3.22"),
+	runtime, err := selectRuntime(cfg, log)
+	if err != nil {
+		log.Error("initialize runtime provider", "provider", cfg.Provider, "error", err)
+		os.Exit(1)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	semaphore := make(chan struct{}, cfg.MaxConcurrent)
-	log.Info("runtime worker started", "workerId", cfg.WorkerID, "runnerId", cfg.RunnerID, "maxConcurrent", cfg.MaxConcurrent)
+	log.Info("runtime worker started", "workerId", cfg.WorkerID, "runnerId", cfg.RunnerID,
+		"provider", cfg.Provider, "maxConcurrent", cfg.MaxConcurrent)
 	go heartbeat(ctx, log, client, cfg)
 	go mcpToolLoop(ctx, log, client, runtime, cfg)
 	for {
@@ -128,6 +149,36 @@ func main() {
 	}
 }
 
+// selectRuntime builds the configured execution backend. The Agent Protocol is
+// identical either way; only where the workload runs differs.
+func selectRuntime(cfg settings, log *slog.Logger) (worker.Runtime, error) {
+	switch cfg.Provider {
+	case "", "docker":
+		return worker.Docker{
+			Binary: cfg.DockerBinary, RuntimeNetwork: cfg.RuntimeNetwork,
+			ControlURL: cfg.AgentControlURL,
+			InitImage:  env("RUNTIME_INIT_IMAGE", "alpine:3.22"),
+		}, nil
+	case "kubernetes":
+		runtime, err := worker.NewKubernetes(cfg.Kubernetes, cfg.AgentControlURL)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := runtime.EnsureNetworkPolicy(ctx); err != nil {
+			// Not fatal: the cluster may forbid writing policy, and the Manifest
+			// allowlist still governs traffic that goes through the proxy.
+			log.Warn("could not write the Agent egress NetworkPolicy",
+				"namespace", runtime.Namespace(), "error", err)
+		}
+		log.Info("kubernetes runtime selected", "namespace", runtime.Namespace())
+		return runtime, nil
+	default:
+		return nil, fmt.Errorf("unknown RUNTIME_PROVIDER %q", cfg.Provider)
+	}
+}
+
 func heartbeat(ctx context.Context, log *slog.Logger, client *worker.Client, cfg settings) {
 	ticker := time.NewTicker(cfg.HeartbeatEvery)
 	defer ticker.Stop()
@@ -147,7 +198,7 @@ func heartbeat(ctx context.Context, log *slog.Logger, client *worker.Client, cfg
 // for Sessions this Worker owns. The Control Plane holds every decrypted tenant
 // secret, so it delegates process execution here rather than spawning an
 // administrator-supplied command itself.
-func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings) {
+func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -182,7 +233,7 @@ func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, r
 	}
 }
 
-func runJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob) {
+func runJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob) {
 	sessionID := job.Session.ID
 	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -211,7 +262,7 @@ func runJob(parent context.Context, log *slog.Logger, client *worker.Client, run
 	monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
 }
 
-func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob) {
+func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob) {
 	sessionID := job.Session.ID
 	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -274,7 +325,7 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 // the Manifest runtime timeout and is derived from parent, which is cancelled
 // when the Worker itself is asked to shut down. The two cancellations mean
 // opposite things, so they must be told apart before touching the container.
-func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Docker, cfg settings, job domain.RuntimeJob, paused bool) {
+func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob, paused bool) {
 	sessionID := job.Session.ID
 	exit := make(chan struct {
 		code int
@@ -339,6 +390,14 @@ func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Cl
 			}
 			switch current.State {
 			case domain.SessionPausing:
+				// A runtime that cannot freeze a workload must say so. Ignoring
+				// the request would leave the Session waiting in `pausing` for a
+				// state it can never reach.
+				if !runtime.Capabilities().Pause {
+					_, _ = client.State(ctx, sessionID, cfg.WorkerID, domain.SessionRunning,
+						"This runtime cannot pause an Agent; the Session is still running.")
+					continue
+				}
 				if !paused && runtime.Pause(ctx, sessionID) == nil {
 					paused = true
 					_, _ = client.State(ctx, sessionID, cfg.WorkerID, domain.SessionPaused, "Agent container paused.")
