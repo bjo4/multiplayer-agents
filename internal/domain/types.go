@@ -369,6 +369,22 @@ type RuntimeCheckpoint struct {
 	Value  []byte `json:"value"`
 }
 
+// MCPToolCall is an authorized stdio tools/call waiting for, or answered by,
+// the runtime worker that owns its Session. Request and Response hold
+// secretbox ciphertext because the request carries the decrypted MCP
+// credential and the Session's Agent token.
+type MCPToolCall struct {
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"organizationId"`
+	SessionID      string    `json:"sessionId"`
+	WorkerID       string    `json:"workerId"`
+	Request        []byte    `json:"-"`
+	State          string    `json:"state"`
+	Response       []byte    `json:"-"`
+	Error          string    `json:"error,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
 type Approval struct {
 	ID          string          `json:"id"`
 	SessionID   string          `json:"sessionId"`

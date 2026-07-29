@@ -31,6 +31,7 @@ sessions while retaining a replayable audit trail.
 - Guided or raw-JSON Agent registration with Provider-backed model discovery
 - Live per-Session Provider and model switching with immutable defaults
 - Runtime leases with same-Runner Worker restart recovery
+- Horizontally scalable Control Plane with a shared PostgreSQL tool-call queue
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay
 - Controller handoff UI plus persisted Checkpoint listing and downloads
@@ -96,6 +97,7 @@ missing, the Session is safely returned to the queue with a new Agent token.
 See [Agent Protocol](docs/agent-protocol.md),
 [Gateways and extensions](docs/gateways.md),
 [Authentication](docs/authentication.md),
+[High availability](docs/high-availability.md),
 [Threat Model](docs/threat-model.md), the
 [OpenAPI contract](api/openapi.yaml), and the
 [Manifest JSON Schema](schemas/agent-manifest.schema.json).
@@ -186,5 +188,6 @@ The MCP registry, Manifest allow/approval policy, and streamable HTTP
 optional Secret Store credentials. stdio servers run in a per-call container
 launched by the runtime worker, never by the Control Plane. OIDC single sign-on
 is implemented; SAML, SCIM, and per-organization identity providers are not. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
-child Session resume are implemented. Kubernetes scheduling, HA, and hosted tenant
-provisioning remain future deployment milestones.
+child Session resume are implemented. Several Control Plane instances can run over one PostgreSQL, NATS, and object
+store; see [High availability](docs/high-availability.md). Kubernetes scheduling
+and hosted tenant provisioning remain future deployment milestones.

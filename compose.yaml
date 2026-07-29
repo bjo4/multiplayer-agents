@@ -86,12 +86,58 @@ services:
     restart: unless-stopped
     networks: [control, runtime]
 
+  # A second Control Plane sharing the same PostgreSQL, NATS, and object store.
+  # Published on its own port so the e2e suite can address each instance
+  # directly and prove they rendezvous, rather than relying on which one a load
+  # balancer happens to pick.
+  control-plane-2:
+    build:
+      context: .
+      target: control-plane
+    environment:
+      ADDRESS: :8080
+      DATABASE_URL: postgres://agent_platform:${POSTGRES_PASSWORD:-local-development-only}@postgres:5432/agent_platform?sslmode=disable
+      NATS_URL: nats://nats:4222
+      WORKER_TOKEN: ${WORKER_TOKEN:-development-worker-token}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_LABEL: ${OIDC_LABEL:-single sign-on}
+      OIDC_ALLOW_INSECURE_ISSUER: ${OIDC_ALLOW_INSECURE_ISSUER:-false}
+      MIGRATIONS_DIR: /app/migrations
+      OBJECT_STORE_ENDPOINT: minio:9000
+      OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:-agent-platform}
+      OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
+      OBJECT_STORE_BUCKET: agent-platform
+      OBJECT_STORE_SECURE: "false"
+    ports:
+      - "${HTTP_PORT_2:-8082}:8080"
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    profiles: ["ha"]
+    networks: [control, runtime]
+
   runtime-worker:
     build:
       context: .
       target: runtime-worker
     environment:
-      CONTROL_PLANE_URL: http://control-plane:8080
+      # Configurable so the HA suite can point the worker at one Control Plane
+      # while Agents talk to another, which is what forces the stdio MCP queue
+      # to rendezvous across instances instead of inside one.
+      CONTROL_PLANE_URL: ${WORKER_CONTROL_PLANE_URL:-http://control-plane:8080}
       AGENT_CONTROL_URL: ws://control-plane:8080
       WORKER_TOKEN: ${WORKER_TOKEN:-development-worker-token}
       RUNNER_ID: ${RUNNER_ID:-local-docker}

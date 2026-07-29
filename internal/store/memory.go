@@ -41,6 +41,8 @@ type Memory struct {
 	providers     map[string]domain.ModelProvider
 	mcpServers    map[string]domain.MCPServer
 	skills        map[string]domain.Skill
+	mcpToolCalls  map[string]domain.MCPToolCall
+	mcpToolOrder  []string
 	audit         []domain.AuditEntry
 }
 
@@ -68,6 +70,7 @@ func NewMemory() *Memory {
 		providers:     map[string]domain.ModelProvider{},
 		mcpServers:    map[string]domain.MCPServer{},
 		skills:        map[string]domain.Skill{},
+		mcpToolCalls:  map[string]domain.MCPToolCall{},
 	}
 }
 
@@ -300,6 +303,86 @@ func (m *Memory) ListWorkspaces(_ context.Context, organizationID string) ([]dom
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.Before(result[j].CreatedAt) })
 	return result, nil
+}
+
+func (m *Memory) SubmitMCPToolCall(_ context.Context, call domain.MCPToolCall) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	call.State = "pending"
+	call.CreatedAt = time.Now().UTC()
+	m.mcpToolCalls[call.ID] = call
+	m.mcpToolOrder = append(m.mcpToolOrder, call.ID)
+	return nil
+}
+
+func (m *Memory) ClaimMCPToolCall(_ context.Context, workerID string) (domain.MCPToolCall, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for index, id := range m.mcpToolOrder {
+		call, ok := m.mcpToolCalls[id]
+		if !ok {
+			continue
+		}
+		if call.WorkerID != workerID || call.State != "pending" {
+			continue
+		}
+		call.State = "claimed"
+		m.mcpToolCalls[id] = call
+		m.mcpToolOrder = append(m.mcpToolOrder[:index], m.mcpToolOrder[index+1:]...)
+		return call, nil
+	}
+	return domain.MCPToolCall{}, ErrNotFound
+}
+
+func (m *Memory) CompleteMCPToolCall(_ context.Context, id string, response []byte, callErr string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	call, ok := m.mcpToolCalls[id]
+	if !ok || (call.State != "pending" && call.State != "claimed") {
+		return ErrNotFound
+	}
+	call.State, call.Response, call.Error = "done", response, callErr
+	m.mcpToolCalls[id] = call
+	return nil
+}
+
+func (m *Memory) AbandonMCPToolCall(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if call, ok := m.mcpToolCalls[id]; ok && call.State == "pending" {
+		call.State = "abandoned"
+		m.mcpToolCalls[id] = call
+	}
+	return nil
+}
+
+func (m *Memory) MCPToolCall(_ context.Context, id string) (domain.MCPToolCall, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	call, ok := m.mcpToolCalls[id]
+	if !ok {
+		return domain.MCPToolCall{}, ErrNotFound
+	}
+	return call, nil
+}
+
+func (m *Memory) DeleteMCPToolCall(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.mcpToolCalls, id)
+	return nil
+}
+
+func (m *Memory) PurgeStaleMCPToolCalls(_ context.Context, olderThan time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cutoff := time.Now().Add(-olderThan)
+	for id, call := range m.mcpToolCalls {
+		if call.CreatedAt.Before(cutoff) {
+			delete(m.mcpToolCalls, id)
+		}
+	}
+	return nil
 }
 
 func (m *Memory) CreateSecret(_ context.Context, item domain.Secret) error {
