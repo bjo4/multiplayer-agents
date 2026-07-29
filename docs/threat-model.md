@@ -19,6 +19,14 @@ provider asserts the address is verified, so an attacker who can set their own
 email at the provider cannot take over an account. Federated accounts never
 receive installation administrator rights.
 
+On the Kubernetes runtime an Agent Pod is denied its own service account token,
+so an untrusted Agent never holds a credential for the cluster API. The egress
+proxy is only a boundary if the Agent cannot route around it: under Docker that
+comes from an internal network, under Kubernetes from a NetworkPolicy the worker
+writes. That policy is inert on a CNI that does not enforce NetworkPolicy, in
+which case Agent Pods have unrestricted egress regardless of the Manifest
+allowlist. See docs/kubernetes.md.
+
 ## Important limitation
 
 Docker containers share the host kernel. This release is suitable for
