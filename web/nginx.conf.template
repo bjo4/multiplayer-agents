@@ -1,0 +1,48 @@
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    client_max_body_size 10m;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+
+    # A literal host in proxy_pass is resolved once at startup, which pins every
+    # request to whichever Control Plane replica answered DNS first. Resolving
+    # through a variable defers it to request time so replicas are actually used
+    # and a replaced one is picked up. 127.0.0.11 is Docker's embedded resolver;
+    # override CONTROL_PLANE_RESOLVER elsewhere.
+    #
+    # This is a convenience proxy, not a load balancer. A real deployment should
+    # put one in front of the Control Plane and health check it.
+    resolver ${CONTROL_PLANE_RESOLVER} valid=10s ipv6=off;
+    resolver_timeout 5s;
+
+    location /api/ {
+        set $control_plane "http://${CONTROL_PLANE_HOST}";
+        proxy_pass $control_plane;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /agent/ {
+        set $control_plane_ws "http://${CONTROL_PLANE_HOST}";
+        proxy_pass $control_plane_ws;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 1h;
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        try_files $uri $uri/ /index.html;
+    }
+}

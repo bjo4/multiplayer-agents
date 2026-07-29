@@ -41,6 +41,14 @@ type Store interface {
 	CreateWorkspace(context.Context, domain.Workspace) error
 	ListWorkspaces(context.Context, string) ([]domain.Workspace, error)
 
+	SubmitMCPToolCall(context.Context, domain.MCPToolCall) error
+	ClaimMCPToolCall(ctx context.Context, workerID string) (domain.MCPToolCall, error)
+	CompleteMCPToolCall(ctx context.Context, id string, response []byte, callErr string) error
+	AbandonMCPToolCall(ctx context.Context, id string) error
+	MCPToolCall(ctx context.Context, id string) (domain.MCPToolCall, error)
+	DeleteMCPToolCall(ctx context.Context, id string) error
+	PurgeStaleMCPToolCalls(ctx context.Context, olderThan time.Duration) error
+
 	CreateSecret(context.Context, domain.Secret) error
 	ListSecrets(context.Context, string) ([]domain.Secret, error)
 	Secret(context.Context, string) (domain.Secret, error)

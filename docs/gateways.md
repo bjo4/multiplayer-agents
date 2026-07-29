@@ -108,8 +108,11 @@ Registration therefore requires the `image` the `command` runs in:
 
 The Control Plane authorizes the call but never spawns the process: it holds
 every decrypted tenant secret, and arbitrary process execution does not belong
-in that trust domain. The call is handed to the runtime worker that already
-owns the Session's container, which runs it and reports the result back.
+in that trust domain. The call is queued in PostgreSQL, claimed by the runtime
+worker that already owns the Session's container, and answered back through the
+same row, so any Control Plane instance can take either half. The stored
+envelope is encrypted with the installation key because it carries the
+decrypted MCP credential and the Session's Agent token.
 
 Each call gets its own throwaway container. Tool calls can be individually
 approved, so a process that outlived a call could carry side effects from an

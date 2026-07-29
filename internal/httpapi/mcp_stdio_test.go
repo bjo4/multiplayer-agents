@@ -1,131 +1,190 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/bjo4/multiplayer-agents/internal/broker"
+	"github.com/bjo4/multiplayer-agents/internal/config"
+	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/objectstore"
+	"github.com/bjo4/multiplayer-agents/internal/store"
 )
 
-func request(id, sessionID string) MCPExecRequest {
-	return MCPExecRequest{ID: id, SessionID: sessionID, Image: "tool:local"}
-}
+const (
+	testCredential = "super-secret-mcp-token"
+	testAgentToken = "session-agent-token-value"
+)
 
-func TestExecQueueOnlyReleasesWorkToTheOwningWorker(t *testing.T) {
-	queue := newMCPExecQueue()
-	queue.submit(request("exec-1", "s-1"), "worker-a")
-
-	if _, ok := queue.claim("worker-b"); ok {
-		t.Fatal("a worker claimed a call for a Session it does not own")
-	}
-	claimed, ok := queue.claim("worker-a")
-	if !ok || claimed.ID != "exec-1" {
-		t.Fatalf("owning worker did not claim its call: %+v %v", claimed, ok)
-	}
-	if _, ok := queue.claim("worker-a"); ok {
-		t.Fatal("the same call was claimed twice")
-	}
-}
-
-func TestExecQueueIsFirstInFirstOutPerWorker(t *testing.T) {
-	queue := newMCPExecQueue()
-	queue.submit(request("exec-1", "s-1"), "worker-a")
-	queue.submit(request("exec-2", "s-2"), "worker-b")
-	queue.submit(request("exec-3", "s-3"), "worker-a")
-
-	first, _ := queue.claim("worker-a")
-	second, _ := queue.claim("worker-a")
-	if first.ID != "exec-1" || second.ID != "exec-3" {
-		t.Fatalf("unexpected order: %s then %s", first.ID, second.ID)
-	}
-	// The interleaved entry must survive its neighbours being taken.
-	if other, ok := queue.claim("worker-b"); !ok || other.ID != "exec-2" {
-		t.Fatalf("interleaved call was lost: %+v %v", other, ok)
-	}
-}
-
-func TestExecQueueDeliversTheWorkerResult(t *testing.T) {
-	queue := newMCPExecQueue()
-	entry := queue.submit(request("exec-1", "s-1"), "worker-a")
-	if _, ok := queue.claim("worker-a"); !ok {
-		t.Fatal("claim failed")
-	}
-
-	go queue.complete("exec-1", MCPExecResult{Response: json.RawMessage(`{"id":"req-1"}`)})
-
-	body, err := queue.wait(context.Background(), entry, time.Second)
+func stdioServer(t *testing.T) (*Server, *store.Memory) {
+	t.Helper()
+	memory := store.NewMemory()
+	objects, err := objectstore.NewLocal(t.TempDir())
 	if err != nil {
-		t.Fatalf("wait: %v", err)
+		t.Fatalf("object store: %v", err)
 	}
-	if string(body) != `{"id":"req-1"}` {
-		t.Fatalf("unexpected response: %s", body)
+	server, err := New(memory, broker.NewMemory(), objects, config.Config{
+		MaxRequestBytes: 1 << 20,
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("new server: %v", err)
 	}
+	return server, memory
 }
 
-func TestExecQueueSurfacesTheWorkerError(t *testing.T) {
-	queue := newMCPExecQueue()
-	entry := queue.submit(request("exec-1", "s-1"), "worker-a")
-	queue.claim("worker-a")
 
-	go queue.complete("exec-1", MCPExecResult{Error: "stdio MCP server exited without answering"})
+// submitStdioCall drives callMCPOverStdio far enough to queue the row, then
+// abandons the wait so the test does not block for the full timeout.
+func submitStdioCall(t *testing.T, server *Server) domain.MCPToolCall {
+	t.Helper()
+	request := httptest.NewRequest("POST", "/agent/v1/sessions/s-1/mcp/srv-1/tools/echo", nil)
+	request.Header.Set("Authorization", "Bearer "+testAgentToken)
+	ctx, cancel := context.WithCancel(request.Context())
+	request = request.WithContext(ctx)
 
-	if _, err := queue.wait(context.Background(), entry, time.Second); err == nil ||
-		err.Error() != "stdio MCP server exited without answering" {
-		t.Fatalf("worker error did not reach the caller: %v", err)
+	session := domain.Session{ID: "s-1", OrganizationID: "org-1", WorkerID: "worker-a"}
+	server_ := domain.MCPServer{
+		ID: "srv-1", OrganizationID: "org-1", Transport: "stdio",
+		Image: "tool:local", Command: []string{"server"},
+		Environment: json.RawMessage(`{"DECLARED":"value"}`),
 	}
-}
 
-// A caller that times out must not leave the entry behind, or a late worker
-// result would deliver into a channel nobody reads.
-func TestExecQueueForgetsAbandonedCalls(t *testing.T) {
-	queue := newMCPExecQueue()
-	entry := queue.submit(request("exec-1", "s-1"), "worker-a")
-	queue.claim("worker-a")
-
-	if _, err := queue.wait(context.Background(), entry, 10*time.Millisecond); err == nil {
-		t.Fatal("expected a timeout")
-	}
-	if queue.complete("exec-1", MCPExecResult{Response: json.RawMessage(`{}`)}) {
-		t.Fatal("a result was accepted for an abandoned call")
-	}
-}
-
-func TestExecQueueDropsUnclaimedCallWhenTheCallerCancels(t *testing.T) {
-	queue := newMCPExecQueue()
-	entry := queue.submit(request("exec-1", "s-1"), "worker-a")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := queue.wait(ctx, entry, time.Second); err != errMCPExecCancelled {
-		t.Fatalf("expected the cancellation error, got %v", err)
-	}
-	if _, ok := queue.claim("worker-a"); ok {
-		t.Fatal("a cancelled call was still handed to a worker")
-	}
-}
-
-func TestExecQueueAwaitWakesOnSubmit(t *testing.T) {
-	queue := newMCPExecQueue()
+	done := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		queue.submit(request("exec-1", "s-1"), "worker-a")
+		defer close(done)
+		_, _ = server.callMCPOverStdio(request, session, server_,
+			[]byte(testCredential), "req-1", "echo", json.RawMessage(`{"message":"hi"}`))
 	}()
 
-	started := time.Now()
-	claimed, ok := queue.await(context.Background(), "worker-a", 2*time.Second)
-	if !ok || claimed.ID != "exec-1" {
-		t.Fatalf("await did not return the submitted call: %+v %v", claimed, ok)
+	// Wait for the row to land, then release the caller.
+	var queued domain.MCPToolCall
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if call, err := server.store.ClaimMCPToolCall(context.Background(), "worker-a"); err == nil {
+			queued = call
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("await did not wake promptly; took %s", elapsed)
+	cancel()
+	<-done
+	if queued.ID == "" {
+		t.Fatal("the tool call was never queued")
+	}
+	return queued
+}
+
+// The queue row lives in shared storage, so the decrypted MCP credential and
+// the Session's Agent token must not be readable there.
+func TestQueuedStdioCallIsEncryptedAtRest(t *testing.T) {
+	server, _ := stdioServer(t)
+	queued := submitStdioCall(t, server)
+
+	if bytes.Contains(queued.Request, []byte(testCredential)) {
+		t.Error("the MCP credential was stored in the clear")
+	}
+	if bytes.Contains(queued.Request, []byte(testAgentToken)) {
+		t.Error("the Session Agent token was stored in the clear")
+	}
+	if json.Valid(queued.Request) {
+		t.Error("the queued request was stored as readable JSON")
 	}
 }
 
-func TestExecQueueAwaitGivesUpWhenTheWindowCloses(t *testing.T) {
-	queue := newMCPExecQueue()
-	queue.submit(request("exec-1", "s-1"), "worker-a")
+func TestQueuedStdioCallUnsealsForTheWorker(t *testing.T) {
+	server, _ := stdioServer(t)
+	queued := submitStdioCall(t, server)
 
-	if _, ok := queue.await(context.Background(), "worker-b", 30*time.Millisecond); ok {
-		t.Fatal("await returned work belonging to another worker")
+	plaintext, err := server.secrets.Decrypt(queued.Request, execAAD(queued.ID))
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	var exec MCPExecRequest
+	if err := json.Unmarshal(plaintext, &exec); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if exec.Image != "tool:local" || exec.RequestID != "req-1" {
+		t.Fatalf("unexpected exec request: %+v", exec)
+	}
+	if exec.Env[stdioCredentialEnv] != testCredential {
+		t.Errorf("the credential was not delivered as %s", stdioCredentialEnv)
+	}
+	// The server's declared environment must survive alongside the credential.
+	if exec.Env["DECLARED"] != "value" {
+		t.Errorf("the registered environment was dropped: %+v", exec.Env)
+	}
+	if exec.ProxyToken != testAgentToken {
+		t.Error("the egress proxy token was not forwarded")
+	}
+}
+
+// Ciphertext is bound to its row, so a row swapped for another must not decrypt.
+func TestQueuedStdioCallCiphertextIsBoundToItsRow(t *testing.T) {
+	server, _ := stdioServer(t)
+	queued := submitStdioCall(t, server)
+
+	if _, err := server.secrets.Decrypt(queued.Request, execAAD("some-other-call")); err == nil {
+		t.Fatal("a queued request decrypted under another call's identity")
+	}
+}
+
+func TestClaimMCPExecRequiresAWorkerID(t *testing.T) {
+	server, _ := stdioServer(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/internal/v1/runtime/mcp/claim",
+		strings.NewReader(`{"workerId":""}`))
+	server.claimMCPExec(recorder, request)
+
+	if recorder.Code != 400 {
+		t.Fatalf("expected 400, got %d", recorder.Code)
+	}
+}
+
+func TestCompleteMCPExecRejectsAnUnknownCall(t *testing.T) {
+	server, _ := stdioServer(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/internal/v1/runtime/mcp/missing/result",
+		strings.NewReader(`{"response":{"id":"req-1"}}`))
+	request.SetPathValue("execID", "missing")
+	server.completeMCPExec(recorder, request)
+
+	if recorder.Code != 404 {
+		t.Fatalf("expected 404 for an unknown call, got %d", recorder.Code)
+	}
+}
+
+func TestCompleteMCPExecSealsTheResult(t *testing.T) {
+	server, memory := stdioServer(t)
+	queued := submitStdioCall(t, server)
+
+	recorder := httptest.NewRecorder()
+	body := `{"response":{"jsonrpc":"2.0","id":"req-1","result":{"secret":"` + testCredential + `"}}}`
+	request := httptest.NewRequest("POST", "/internal/v1/runtime/mcp/"+queued.ID+"/result",
+		strings.NewReader(body))
+	request.SetPathValue("execID", queued.ID)
+	server.completeMCPExec(recorder, request)
+
+	if recorder.Code != 204 {
+		t.Fatalf("expected 204, got %d: %s", recorder.Code, recorder.Body)
+	}
+	stored, err := memory.MCPToolCall(context.Background(), queued.ID)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if bytes.Contains(stored.Response, []byte(testCredential)) {
+		t.Error("the tool result was stored in the clear")
+	}
+	plaintext, err := server.secrets.Decrypt(stored.Response, execAAD(queued.ID))
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if !bytes.Contains(plaintext, []byte(testCredential)) {
+		t.Fatalf("the sealed result did not round-trip: %s", plaintext)
 	}
 }

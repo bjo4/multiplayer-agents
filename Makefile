@@ -1,4 +1,4 @@
-.PHONY: test build compose-check sample e2e e2e-down
+.PHONY: test build compose-check sample e2e e2e-ha e2e-down
 
 test:
 	go test ./...
@@ -16,20 +16,30 @@ sample:
 	docker compose --profile sample build
 	docker compose up -d
 
-# Brings up the stack together with the end-to-end mock Provider, seeds the
-# fixture organization, and runs every flow. Pass FLOWS="session_flow" to run a
-# subset.
 # The mock provider doubles as an OIDC identity provider. Plaintext is only
 # tolerated here because the issuer is a container hostname on an internal
 # network; never set OIDC_ALLOW_INSECURE_ISSUER in a deployment.
-e2e: export OIDC_ISSUER = http://agent-platform-model-mock:8000
-e2e: export OIDC_CLIENT_ID = agent-platform-e2e
-e2e: export OIDC_CLIENT_SECRET = e2e-oidc-client-secret
-e2e: export OIDC_ALLOW_INSECURE_ISSUER = true
+E2E_ENV = OIDC_ISSUER=http://agent-platform-model-mock:8000 \
+          OIDC_CLIENT_ID=agent-platform-e2e \
+          OIDC_CLIENT_SECRET=e2e-oidc-client-secret \
+          OIDC_ALLOW_INSECURE_ISSUER=true
+
+# Brings up the stack together with the end-to-end mock Provider, seeds the
+# fixture organization, and runs every flow. Pass FLOWS="session_flow" to run a
+# subset.
 e2e:
-	docker compose --profile sample --profile e2e --profile e2e-images build
-	docker compose --profile e2e up -d --wait
-	python test/e2e/run_all.py $(FLOWS)
+	$(E2E_ENV) docker compose --profile sample --profile e2e --profile e2e-images build
+	$(E2E_ENV) docker compose --profile e2e up -d --wait
+	$(E2E_ENV) python test/e2e/run_all.py $(FLOWS)
+
+# Two Control Planes over one PostgreSQL, NATS, and object store. The worker is
+# pointed at the second instance while Agents keep talking to the first, so a
+# stdio MCP tool call has to rendezvous across instances to complete.
+e2e-ha:
+	$(E2E_ENV) docker compose --profile sample --profile e2e --profile e2e-images --profile ha build
+	$(E2E_ENV) WORKER_CONTROL_PLANE_URL=http://control-plane-2:8080 \
+		docker compose --profile e2e --profile ha up -d --wait
+	$(E2E_ENV) python test/e2e/run_all.py seed ha_flow
 
 e2e-down:
-	docker compose --profile sample --profile e2e --profile e2e-images down -v
+	docker compose --profile sample --profile e2e --profile e2e-images --profile ha down -v

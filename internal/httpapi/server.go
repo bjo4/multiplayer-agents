@@ -39,8 +39,7 @@ type Server struct {
 	log     *slog.Logger
 	mux     *http.ServeMux
 	objects  objectstore.Store
-	secrets  *secretbox.Box
-	mcpExecs *mcpExecQueue
+	secrets *secretbox.Box
 	// oidc is nil when single sign-on is not configured.
 	oidc *oidc.Provider
 }
@@ -59,7 +58,7 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 	}
 	server := &Server{
 		store: st, broker: eventBroker, objects: objects, secrets: secrets,
-		config: cfg, log: logger, mux: http.NewServeMux(), mcpExecs: newMCPExecQueue(),
+		config: cfg, log: logger, mux: http.NewServeMux(),
 	}
 	oidcConfig := oidc.Config{
 		Issuer:         cfg.OIDC.Issuer,

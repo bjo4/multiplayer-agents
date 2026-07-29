@@ -314,6 +314,85 @@ func (p *Postgres) ListWorkspaces(ctx context.Context, organizationID string) ([
 	return result, rows.Err()
 }
 
+func (p *Postgres) SubmitMCPToolCall(ctx context.Context, call domain.MCPToolCall) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO mcp_tool_calls(id,organization_id,session_id,worker_id,request,state)
+		VALUES($1,$2,$3,$4,$5,'pending')`,
+		call.ID, call.OrganizationID, call.SessionID, call.WorkerID, call.Request)
+	return mapPGError(err)
+}
+
+// ClaimMCPToolCall hands the oldest pending call for this worker to exactly one
+// caller. SKIP LOCKED is what makes that safe when several Control Plane
+// instances serve claims concurrently.
+func (p *Postgres) ClaimMCPToolCall(ctx context.Context, workerID string) (domain.MCPToolCall, error) {
+	var call domain.MCPToolCall
+	err := p.pool.QueryRow(ctx, `
+		UPDATE mcp_tool_calls SET state='claimed', updated_at=now()
+		WHERE id = (
+			SELECT id FROM mcp_tool_calls
+			WHERE worker_id=$1 AND state='pending'
+			ORDER BY created_at
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		RETURNING id,organization_id,session_id,worker_id,request,state,created_at`, workerID).
+		Scan(&call.ID, &call.OrganizationID, &call.SessionID, &call.WorkerID,
+			&call.Request, &call.State, &call.CreatedAt)
+	return call, mapPGError(err)
+}
+
+// CompleteMCPToolCall records an answer. A call the caller already abandoned
+// stays abandoned, so a late result cannot resurrect it.
+func (p *Postgres) CompleteMCPToolCall(ctx context.Context, id string, response []byte, callErr string) error {
+	tag, err := p.pool.Exec(ctx, `
+		UPDATE mcp_tool_calls SET state='done', response=$2, error=$3, updated_at=now()
+		WHERE id=$1 AND state IN ('pending','claimed')`, id, response, callErr)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AbandonMCPToolCall marks a call whose caller gave up. A worker that has not
+// claimed it yet will never run it, so an approved tool cannot fire long after
+// the Agent stopped waiting for it.
+func (p *Postgres) AbandonMCPToolCall(ctx context.Context, id string) error {
+	_, err := p.pool.Exec(ctx, `
+		UPDATE mcp_tool_calls SET state='abandoned', updated_at=now()
+		WHERE id=$1 AND state='pending'`, id)
+	return mapPGError(err)
+}
+
+func (p *Postgres) MCPToolCall(ctx context.Context, id string) (domain.MCPToolCall, error) {
+	var call domain.MCPToolCall
+	err := p.pool.QueryRow(ctx, `
+		SELECT id,organization_id,session_id,worker_id,request,state,
+		       coalesce(response,''::bytea),error,created_at
+		FROM mcp_tool_calls WHERE id=$1`, id).
+		Scan(&call.ID, &call.OrganizationID, &call.SessionID, &call.WorkerID,
+			&call.Request, &call.State, &call.Response, &call.Error, &call.CreatedAt)
+	return call, mapPGError(err)
+}
+
+// DeleteMCPToolCall removes a delivered call so its ciphertext does not linger.
+func (p *Postgres) DeleteMCPToolCall(ctx context.Context, id string) error {
+	_, err := p.pool.Exec(ctx, `DELETE FROM mcp_tool_calls WHERE id=$1`, id)
+	return err
+}
+
+// PurgeStaleMCPToolCalls clears rows whose Control Plane instance died before
+// it could delete them.
+func (p *Postgres) PurgeStaleMCPToolCalls(ctx context.Context, olderThan time.Duration) error {
+	_, err := p.pool.Exec(ctx,
+		`DELETE FROM mcp_tool_calls WHERE created_at < now() - $1::interval`,
+		olderThan.String())
+	return err
+}
+
 func (p *Postgres) CreateSecret(ctx context.Context, item domain.Secret) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO secrets(id,organization_id,name,description,ciphertext,created_by,created_at,updated_at)
