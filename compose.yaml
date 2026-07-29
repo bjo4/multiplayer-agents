@@ -58,6 +58,13 @@ services:
       SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:-}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_LABEL: ${OIDC_LABEL:-single sign-on}
+      OIDC_ALLOW_INSECURE_ISSUER: ${OIDC_ALLOW_INSECURE_ISSUER:-false}
       MIGRATIONS_DIR: /app/migrations
       OBJECT_STORE_ENDPOINT: minio:9000
       OBJECT_STORE_ACCESS_KEY: ${MINIO_ROOT_USER:-agent-platform}
@@ -144,6 +151,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    # Published so the e2e client can play the browser half of the OIDC flow.
+    # The Control Plane still reaches it by service name on the control network.
+    ports:
+      - "${MOCK_HTTP_PORT:-8001}:8000"
     restart: unless-stopped
     profiles: ["e2e"]
     networks: [control]

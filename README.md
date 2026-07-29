@@ -23,6 +23,8 @@ sessions while retaining a replayable audit trail.
 - Python Agent Protocol SDK
 - Persistent MinIO/S3-compatible Artifact and Checkpoint uploads
 - Local account bootstrap and organization invitation links
+- Optional OIDC single sign-on with PKCE, JWKS ID token verification, and an
+  email domain allowlist
 - AES-256-GCM encrypted organization secrets with ephemeral runtime mounts
 - OpenAI-compatible Model Gateway with Manifest-enforced provider and model
 - Organization-scoped Model Provider, MCP Server, and versioned Skill registries
@@ -93,6 +95,7 @@ missing, the Session is safely returned to the queue with a new Agent token.
 
 See [Agent Protocol](docs/agent-protocol.md),
 [Gateways and extensions](docs/gateways.md),
+[Authentication](docs/authentication.md),
 [Threat Model](docs/threat-model.md), the
 [OpenAPI contract](api/openapi.yaml), and the
 [Manifest JSON Schema](schemas/agent-manifest.schema.json).
@@ -181,6 +184,7 @@ the open-source runtime.
 The MCP registry, Manifest allow/approval policy, and streamable HTTP
 `tools/call` executor are implemented for all three transports, including
 optional Secret Store credentials. stdio servers run in a per-call container
-launched by the runtime worker, never by the Control Plane. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
-child Session resume are implemented. OIDC, Kubernetes scheduling, HA, and
-hosted tenant provisioning also remain future deployment milestones.
+launched by the runtime worker, never by the Control Plane. OIDC single sign-on
+is implemented; SAML, SCIM, and per-organization identity providers are not. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
+child Session resume are implemented. Kubernetes scheduling, HA, and hosted tenant
+provisioning remain future deployment milestones.

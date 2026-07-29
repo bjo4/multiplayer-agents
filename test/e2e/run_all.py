@@ -27,6 +27,7 @@ FLOWS = [
     "mcp_flow",
     "mcp_sse_flow",
     "mcp_stdio_flow",
+    "oidc_flow",
     "management_flow",
     "runtime_policy_flow",
     "durable_command_flow",

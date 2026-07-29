@@ -28,6 +28,41 @@ paths:
       summary: Revoke the current browser session
       responses:
         "204": { description: Session revoked }
+  /api/v1/auth/config:
+    get:
+      summary: Report which sign-in methods this installation offers
+      security: []
+      responses:
+        "200": { description: Available sign-in methods }
+  /api/v1/auth/oidc/start:
+    get:
+      summary: Begin an OIDC authorization-code sign-in
+      description: >-
+        Seals the state, nonce, and PKCE verifier into a short-lived encrypted
+        cookie and redirects to the identity provider.
+      security: []
+      responses:
+        "302": { description: Redirect to the identity provider }
+        "404": { description: Single sign-on is not configured }
+        "502": { description: The identity provider is unavailable }
+  /api/v1/auth/oidc/callback:
+    parameters:
+      - in: query
+        name: code
+        schema: { type: string }
+      - in: query
+        name: state
+        schema: { type: string }
+    get:
+      summary: Complete an OIDC sign-in
+      description: >-
+        Verifies the state, exchanges the code, and validates the ID token
+        before resolving it to an account. Failures redirect back to the console
+        with an ssoError parameter rather than rendering an API error.
+      security: []
+      responses:
+        "302": { description: "Redirect to the console, signed in or with ssoError" }
+        "404": { description: Single sign-on is not configured }
   /api/v1/me:
     get:
       summary: Describe the currently authenticated user

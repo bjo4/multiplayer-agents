@@ -86,6 +86,13 @@ jobs:
       SECRET_ENCRYPTION_KEY: urYVjm3TwbyxBnlsGq9zINltlU3PA6SuW1hyicx2+bc
       WORKER_TOKEN: ci-worker-token-not-for-production-use
       RUNNER_ID: ci-docker
+      # The mock provider doubles as the OIDC identity provider. Plaintext is
+      # only tolerated because the issuer is a container hostname on an internal
+      # network; never set OIDC_ALLOW_INSECURE_ISSUER in a deployment.
+      OIDC_ISSUER: http://agent-platform-model-mock:8000
+      OIDC_CLIENT_ID: agent-platform-e2e
+      OIDC_CLIENT_SECRET: e2e-oidc-client-secret
+      OIDC_ALLOW_INSECURE_ISSUER: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

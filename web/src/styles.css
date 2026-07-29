@@ -48,6 +48,9 @@ input:focus, select:focus, textarea:focus { border-color: #659d7e; box-shadow: 0
 textarea { resize: vertical; }
 .auth-card form { margin-top: 2rem; }
 .auth-card .text-button { margin: 1rem auto 0; display: block; }
+.auth-divider { display: flex; align-items: center; gap: 0.75rem; margin: 1.25rem 0 1rem; color: var(--muted); font-size: 0.8rem; }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.sso-button { display: block; text-align: center; text-decoration: none; line-height: 1.2; }
 
 .primary, .secondary, .danger { border-radius: 6px; padding: .72rem 1rem; font-weight: 650; border: 1px solid transparent; }
 .primary { background: var(--accent); color: #07150e; }

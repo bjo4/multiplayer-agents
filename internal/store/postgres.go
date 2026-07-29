@@ -77,10 +77,66 @@ func (p *Postgres) Authenticate(ctx context.Context, email, password string) (do
 		SELECT id, email, name, installation_admin, created_at, password_hash
 		FROM users WHERE email = lower($1)`, email).
 		Scan(&user.ID, &user.Email, &user.Name, &user.InstallationAdmin, &user.CreatedAt, &hash)
-	if err != nil || !auth.VerifyPassword(hash, password) {
+	// An empty hash marks a federated-only account; VerifyPassword rejects it,
+	// but saying so here keeps the intent from depending on that detail.
+	if err != nil || hash == "" || !auth.VerifyPassword(hash, password) {
 		return domain.User{}, ErrForbidden
 	}
 	return user, nil
+}
+
+func (p *Postgres) UserByFederatedIdentity(ctx context.Context, issuer, subject string) (domain.User, error) {
+	var user domain.User
+	err := p.pool.QueryRow(ctx, `
+		UPDATE user_identities SET last_login_at = now()
+		WHERE issuer = $1 AND subject = $2
+		RETURNING (SELECT id FROM users WHERE users.id = user_identities.user_id)`,
+		issuer, subject).Scan(&user.ID)
+	if err != nil {
+		return domain.User{}, mapPGError(err)
+	}
+	err = p.pool.QueryRow(ctx, `
+		SELECT id, email, name, installation_admin, created_at FROM users WHERE id = $1`, user.ID).
+		Scan(&user.ID, &user.Email, &user.Name, &user.InstallationAdmin, &user.CreatedAt)
+	return user, mapPGError(err)
+}
+
+func (p *Postgres) UserByEmail(ctx context.Context, email string) (domain.User, error) {
+	var user domain.User
+	err := p.pool.QueryRow(ctx, `
+		SELECT id, email, name, installation_admin, created_at
+		FROM users WHERE email = lower($1)`, email).
+		Scan(&user.ID, &user.Email, &user.Name, &user.InstallationAdmin, &user.CreatedAt)
+	return user, mapPGError(err)
+}
+
+func (p *Postgres) LinkFederatedIdentity(ctx context.Context, issuer, subject, userID string) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO user_identities(issuer, subject, user_id, last_login_at)
+		VALUES($1, $2, $3, now())`, issuer, subject, userID)
+	return mapPGError(err)
+}
+
+func (p *Postgres) CreateFederatedUser(ctx context.Context, user domain.User, issuer, subject string) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// An empty password hash never verifies, so the account is reachable only
+	// through the identity provider.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO users(id, email, name, password_hash, installation_admin, created_at)
+		VALUES($1, lower($2), $3, '', false, $4)`,
+		user.ID, user.Email, user.Name, user.CreatedAt); err != nil {
+		return mapPGError(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_identities(issuer, subject, user_id, last_login_at)
+		VALUES($1, $2, $3, now())`, issuer, subject, user.ID); err != nil {
+		return mapPGError(err)
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *Postgres) CreateAuthSession(ctx context.Context, session domain.AuthSession) error {

@@ -21,6 +21,7 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/config"
 	"github.com/bjo4/multiplayer-agents/internal/domain"
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
+	"github.com/bjo4/multiplayer-agents/internal/oidc"
 	"github.com/bjo4/multiplayer-agents/internal/secretbox"
 	"github.com/bjo4/multiplayer-agents/internal/store"
 	"github.com/coder/websocket"
@@ -40,6 +41,8 @@ type Server struct {
 	objects  objectstore.Store
 	secrets  *secretbox.Box
 	mcpExecs *mcpExecQueue
+	// oidc is nil when single sign-on is not configured.
+	oidc *oidc.Provider
 }
 
 func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger) (*Server, error) {
@@ -58,6 +61,25 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 		store: st, broker: eventBroker, objects: objects, secrets: secrets,
 		config: cfg, log: logger, mux: http.NewServeMux(), mcpExecs: newMCPExecQueue(),
 	}
+	oidcConfig := oidc.Config{
+		Issuer:         cfg.OIDC.Issuer,
+		ClientID:       cfg.OIDC.ClientID,
+		ClientSecret:   cfg.OIDC.ClientSecret,
+		RedirectURL:    cfg.PublicURL + "/api/v1/auth/oidc/callback",
+		Scopes:         cfg.OIDC.Scopes,
+		AllowedDomains: cfg.OIDC.AllowedDomains,
+		Label:          cfg.OIDC.Label,
+
+		AllowInsecureIssuer: cfg.OIDC.AllowInsecure,
+	}
+	// Misconfiguration fails at startup rather than at a user's first login.
+	if err := oidcConfig.Validate(); err != nil {
+		return nil, err
+	}
+	if oidcConfig.Enabled() {
+		server.oidc = oidc.NewProvider(oidcConfig, nil)
+		logger.Info("single sign-on enabled", "issuer", oidcConfig.Issuer)
+	}
 	server.routes()
 	return server, nil
 }
@@ -71,6 +93,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /readyz", s.ready)
 	s.mux.HandleFunc("POST /api/v1/bootstrap", s.bootstrap)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	s.mux.HandleFunc("GET /api/v1/auth/config", s.authConfig)
+	s.mux.HandleFunc("GET /api/v1/auth/oidc/start", s.oidcStart)
+	s.mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.oidcCallback)
 	s.mux.HandleFunc("POST /api/v1/invitations/{token}/accept", s.acceptInvitation)
 	s.mux.Handle("POST /api/v1/auth/logout", s.requireUser(http.HandlerFunc(s.logout)))
 	s.mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.me)))
