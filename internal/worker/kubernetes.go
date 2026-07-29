@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 const (
 	agentContainerName = "agent"
+	toolContainerName  = "mcp-server"
 	// checkpointLimit is what a Kubernetes Secret can carry. Docker streams the
 	// checkpoint through an init container's stdin and has no such ceiling.
 	checkpointLimit = 900 << 10
@@ -49,10 +52,9 @@ func (k *Kubernetes) Namespace() string { return k.client.namespace }
 // Capabilities reports what Kubernetes cannot do rather than pretending.
 //
 // There is no API to freeze a running Pod, so pause and resume are refused.
-// stdio MCP servers need an attached stdin and stdout on a throwaway workload,
-// which needs the attach subresource; that is not implemented here.
+// stdio MCP servers are executed through the attach subresource.
 func (k *Kubernetes) Capabilities() Capabilities {
-	return Capabilities{Pause: false, StdioTools: false}
+	return Capabilities{Pause: false, StdioTools: true}
 }
 
 func podName(sessionID string) string    { return "agent-platform-session-" + sessionID }
@@ -423,9 +425,177 @@ func (k *Kubernetes) Cleanup(ctx context.Context, sessionID string) {
 	}
 }
 
-// RunStdioTool is not implemented. Executing a stdio MCP server needs an
-// attached stdin and stdout on a throwaway workload, which means the attach
-// subresource; until that exists, stdio MCP servers are Docker-only.
-func (k *Kubernetes) RunStdioTool(context.Context, StdioToolCall, StdioLimits) (json.RawMessage, error) {
-	return nil, fmt.Errorf("%w: stdio MCP servers need an attached workload", ErrUnsupported)
+func toolPodName(execID string) string { return "agent-platform-mcp-" + execID }
+
+// RunStdioTool executes one MCP tools/call in a throwaway Pod.
+//
+// The Pod is created with stdin open, attached over the channel protocol, fed
+// the MCP handshake, and deleted afterwards. As with the Docker runtime each
+// call gets its own workload, so no state crosses an approval boundary.
+func (k *Kubernetes) RunStdioTool(ctx context.Context, call StdioToolCall, limits StdioLimits) (json.RawMessage, error) {
+	if strings.TrimSpace(call.Image) == "" || len(call.Command) == 0 {
+		return nil, errors.New("stdio MCP server is missing its image or command")
+	}
+	limits = limits.withDefaults()
+	timeout := time.Duration(call.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	name := toolPodName(call.ID)
+	// A pod left by an earlier attempt would make creation conflict.
+	_ = k.client.deletePod(context.WithoutCancel(ctx), name, 0)
+	if err := k.client.createPod(ctx, k.toolPodSpec(call, limits)); err != nil {
+		return nil, fmt.Errorf("create stdio MCP pod: %w", err)
+	}
+	defer func() {
+		_ = k.client.deletePod(context.WithoutCancel(ctx), name, 0)
+	}()
+
+	if err := k.waitForToolPod(ctx, name); err != nil {
+		return nil, err
+	}
+	session, err := k.client.attachTo(ctx, name, toolContainerName)
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+
+	for _, message := range mcpHandshake(call) {
+		if err := session.WriteStdin(ctx, append(message, '\n')); err != nil {
+			return nil, fmt.Errorf("write to the stdio MCP server: %w", err)
+		}
+	}
+
+	var response json.RawMessage
+	stderr, err := session.ReadStdoutLines(ctx, func(line []byte) bool {
+		if matched, ok := matchRPCID(line, call.RequestID); ok {
+			response = matched
+			return true
+		}
+		return false
+	})
+	if response != nil {
+		return response, nil
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("stdio MCP server did not answer before the timeout")
+	}
+	if detail := strings.TrimSpace(stderr); detail != "" {
+		return nil, fmt.Errorf("stdio MCP server exited without answering: %s", truncate(detail, 500))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stdio MCP server exited without answering: %w", err)
+	}
+	return nil, errors.New("stdio MCP server exited without answering")
+}
+
+// waitForToolPod blocks until the container is running, because attaching to a
+// pending pod fails.
+func (k *Kubernetes) waitForToolPod(ctx context.Context, name string) error {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, err := k.client.getPod(ctx, name)
+		if err != nil {
+			return fmt.Errorf("read the stdio MCP pod: %w", err)
+		}
+		switch status.Phase {
+		case "Running":
+			return nil
+		case "Failed", "Succeeded":
+			// Exiting before we attached means it never saw a request.
+			return errors.New("the stdio MCP server exited before it could be attached")
+		}
+		for _, container := range status.ContainerStatuses {
+			if waiting := container.State.Waiting; waiting != nil &&
+				(waiting.Reason == "ImagePullBackOff" || waiting.Reason == "ErrImagePull" ||
+					waiting.Reason == "CreateContainerConfigError") {
+				return fmt.Errorf("the stdio MCP image could not be started: %s", waiting.Reason)
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return errors.New("the stdio MCP server did not start before the timeout")
+		}
+	}
+}
+
+func (k *Kubernetes) toolPodSpec(call StdioToolCall, limits StdioLimits) map[string]any {
+	proxyURL := egressProxyURL(k.ControlURL, call.SessionID, call.ProxyToken)
+	controlHost := controlHostname(k.ControlURL)
+	if controlHost == "" {
+		controlHost = "control-plane"
+	}
+	env := []any{
+		kubeEnv("HTTP_PROXY", proxyURL),
+		kubeEnv("HTTPS_PROXY", proxyURL),
+		kubeEnv("http_proxy", proxyURL),
+		kubeEnv("https_proxy", proxyURL),
+		kubeEnv("NO_PROXY", controlHost+",localhost,127.0.0.1"),
+		kubeEnv("no_proxy", controlHost+",localhost,127.0.0.1"),
+	}
+	// Sorted so the spec is deterministic and testable. Values travel in the
+	// environment, never the command line, so they stay out of process lists.
+	names := make([]string, 0, len(call.Env))
+	for key := range call.Env {
+		names = append(names, key)
+	}
+	sort.Strings(names)
+	for _, key := range names {
+		env = append(env, kubeEnv(key, call.Env[key]))
+	}
+
+	labels := sessionLabels(call.SessionID)
+	labels["agent-platform/mcp-server-id"] = call.ServerID
+
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]any{
+			"name":      toolPodName(call.ID),
+			"namespace": k.client.namespace,
+			"labels":    labels,
+		},
+		"spec": map[string]any{
+			"restartPolicy":                "Never",
+			"automountServiceAccountToken": false,
+			"enableServiceLinks":           false,
+			"containers": []any{map[string]any{
+				"name":            toolContainerName,
+				"image":           call.Image,
+				"imagePullPolicy": "IfNotPresent",
+				"command":         call.Command,
+				"env":             env,
+				// The attach stream needs an open stdin; stdinOnce would close
+				// the container's stdin as soon as the first attach detaches.
+				"stdin":     true,
+				"stdinOnce": false,
+				"tty":       false,
+				"volumeMounts": []any{
+					map[string]any{"name": "tmp", "mountPath": "/tmp"},
+				},
+				"resources": map[string]any{
+					"limits": map[string]any{
+						"cpu":    strconv.FormatFloat(limits.CPUs, 'f', -1, 64),
+						"memory": fmt.Sprintf("%dMi", limits.MemoryMB),
+					},
+				},
+				// The Manifest describes Agents, not MCP servers, so the image's
+				// own user applies here exactly as it does under Docker.
+				"securityContext": map[string]any{
+					"readOnlyRootFilesystem":   true,
+					"allowPrivilegeEscalation": false,
+					"privileged":               false,
+					"capabilities":             map[string]any{"drop": []string{"ALL"}},
+				},
+			}},
+			"volumes": []any{
+				map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory"}},
+			},
+		},
+	}
 }

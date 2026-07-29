@@ -222,24 +222,18 @@ func TestPodSpecSerializesToJSON(t *testing.T) {
 	}
 }
 
+// Kubernetes has no equivalent of the cgroup freezer, so pause is refused
+// rather than silently ignored.
 func TestKubernetesRefusesWhatItCannotDo(t *testing.T) {
 	runtime := testKubernetes(t)
-	capabilities := runtime.Capabilities()
-	if capabilities.Pause {
+	if runtime.Capabilities().Pause {
 		t.Error("Kubernetes claims it can freeze a pod")
 	}
-	if capabilities.StdioTools {
-		t.Error("Kubernetes claims it can run stdio MCP servers")
-	}
-
 	if err := runtime.Pause(t.Context(), "s-1"); err == nil {
 		t.Error("Pause silently succeeded")
 	}
 	if err := runtime.Resume(t.Context(), "s-1"); err == nil {
 		t.Error("Resume silently succeeded")
-	}
-	if _, err := runtime.RunStdioTool(t.Context(), StdioToolCall{}, StdioLimits{}); err == nil {
-		t.Error("RunStdioTool silently succeeded")
 	}
 }
 
@@ -293,5 +287,124 @@ func TestPodStatusExitCode(t *testing.T) {
 	}
 	if _, done := (podStatus{Phase: "Pending"}).exitCode(); done {
 		t.Error("a pending pod reported an exit code")
+	}
+}
+
+func testToolCall() StdioToolCall {
+	return StdioToolCall{
+		ID: "exec-1", SessionID: "s-1", ServerID: "srv-1",
+		Image: "example/mcp:1.0", Command: []string{"mcp-docs", "--stdio"},
+		Env:        map[string]string{"MCP_CREDENTIAL": "tool-secret", "DOCS_ROOT": "/srv"},
+		ProxyToken: "agent-token", RequestID: "req-1", TimeoutSec: 60,
+		Params: json.RawMessage(`{"name":"echo","arguments":{}}`),
+	}
+}
+
+func toolContainer(t *testing.T, pod map[string]any) map[string]any {
+	t.Helper()
+	containers := spec(t, pod, "spec", "containers").([]any)
+	if len(containers) != 1 {
+		t.Fatalf("expected one container, got %d", len(containers))
+	}
+	return containers[0].(map[string]any)
+}
+
+// Attaching needs an open stdin, and stdinOnce would close it the moment the
+// first attach detaches, which would break a retried call.
+func TestToolPodKeepsStdinOpenForAttach(t *testing.T) {
+	pod := testKubernetes(t).toolPodSpec(testToolCall(), StdioLimits{})
+	container := toolContainer(t, pod)
+
+	if container["stdin"] != true {
+		t.Error("stdin is closed, so attach cannot write the handshake")
+	}
+	if container["stdinOnce"] != false {
+		t.Error("stdinOnce would close stdin after the first detach")
+	}
+	if container["tty"] != false {
+		t.Error("a tty would merge stdout and stderr into one stream")
+	}
+	if container["name"] != toolContainerName {
+		t.Errorf("container name = %v; attach targets it by name", container["name"])
+	}
+}
+
+func TestToolPodIsIsolatedAndDisposable(t *testing.T) {
+	pod := testKubernetes(t).toolPodSpec(testToolCall(), StdioLimits{})
+	container := toolContainer(t, pod)
+	security := container["securityContext"].(map[string]any)
+
+	if spec(t, pod, "spec", "automountServiceAccountToken") != false {
+		t.Error("the tool pod would receive a cluster API token")
+	}
+	if security["readOnlyRootFilesystem"] != true || security["allowPrivilegeEscalation"] != false {
+		t.Errorf("weak security context: %+v", security)
+	}
+	if dropped := security["capabilities"].(map[string]any)["drop"].([]string); dropped[0] != "ALL" {
+		t.Errorf("capabilities were not dropped: %v", dropped)
+	}
+	if spec(t, pod, "spec", "restartPolicy") != "Never" {
+		t.Error("a failed tool call would be retried by the cluster")
+	}
+}
+
+func TestToolPodAppliesRunnerLimits(t *testing.T) {
+	pod := testKubernetes(t).toolPodSpec(testToolCall(), StdioLimits{MemoryMB: 512, CPUs: 1, PIDsLimit: 64})
+	limits := toolContainer(t, pod)["resources"].(map[string]any)["limits"].(map[string]any)
+
+	if limits["cpu"] != "1" || limits["memory"] != "512Mi" {
+		t.Fatalf("unexpected limits: %+v", limits)
+	}
+}
+
+// The credential travels in the environment, never the command line, so it
+// stays out of anything that lists process arguments.
+func TestToolPodCarriesCredentialsInTheEnvironment(t *testing.T) {
+	call := testToolCall()
+	pod := testKubernetes(t).toolPodSpec(call, StdioLimits{})
+	container := toolContainer(t, pod)
+
+	env := map[string]string{}
+	for _, entry := range container["env"].([]any) {
+		item := entry.(map[string]any)
+		env[item["name"].(string)] = item["value"].(string)
+	}
+	if env["MCP_CREDENTIAL"] != "tool-secret" || env["DOCS_ROOT"] != "/srv" {
+		t.Errorf("declared environment was not applied: %+v", env)
+	}
+	for _, argument := range container["command"].([]string) {
+		if strings.Contains(argument, "tool-secret") {
+			t.Fatal("the credential leaked onto the command line")
+		}
+	}
+	// The tool server's egress is governed by the calling Session's proxy.
+	if !strings.Contains(env["HTTP_PROXY"], "s-1:agent-token@") {
+		t.Errorf("HTTP_PROXY = %q", env["HTTP_PROXY"])
+	}
+}
+
+// The egress NetworkPolicy selects session pods by label, so a tool pod has to
+// carry it or it would be unrestricted.
+func TestToolPodIsCoveredByTheEgressPolicy(t *testing.T) {
+	pod := testKubernetes(t).toolPodSpec(testToolCall(), StdioLimits{})
+	labels := spec(t, pod, "metadata", "labels").(map[string]string)
+
+	if labels["app.kubernetes.io/part-of"] != "agent-platform-session" {
+		t.Fatalf("the tool pod is outside the egress policy selector: %+v", labels)
+	}
+	if labels["agent-platform/session-id"] != "s-1" {
+		t.Errorf("session label = %q", labels["agent-platform/session-id"])
+	}
+}
+
+func TestToolPodSpecSerializesToJSON(t *testing.T) {
+	if _, err := json.Marshal(testKubernetes(t).toolPodSpec(testToolCall(), StdioLimits{})); err != nil {
+		t.Fatalf("tool pod spec is not serializable: %v", err)
+	}
+}
+
+func TestKubernetesNowRunsStdioTools(t *testing.T) {
+	if !testKubernetes(t).Capabilities().StdioTools {
+		t.Fatal("stdio tools are still reported as unsupported")
 	}
 }
