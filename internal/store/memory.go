@@ -20,6 +20,7 @@ type passwordRecord struct {
 type Memory struct {
 	mu            sync.RWMutex
 	users         map[string]passwordRecord
+	identities    map[string]string
 	authSessions  map[string]domain.AuthSession
 	organizations map[string]domain.Organization
 	memberships   map[string]domain.Membership
@@ -46,6 +47,7 @@ type Memory struct {
 func NewMemory() *Memory {
 	return &Memory{
 		users:         map[string]passwordRecord{},
+		identities:    map[string]string{},
 		authSessions:  map[string]domain.AuthSession{},
 		organizations: map[string]domain.Organization{},
 		memberships:   map[string]domain.Membership{},
@@ -86,10 +88,65 @@ func (m *Memory) Authenticate(_ context.Context, email, password string) (domain
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	rec, ok := m.users[strings.ToLower(email)]
-	if !ok || !auth.VerifyPassword(rec.Hash, password) {
+	// An empty hash marks a federated-only account.
+	if !ok || rec.Hash == "" || !auth.VerifyPassword(rec.Hash, password) {
 		return domain.User{}, ErrForbidden
 	}
 	return rec.User, nil
+}
+
+func (m *Memory) UserByFederatedIdentity(_ context.Context, issuer, subject string) (domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	userID, ok := m.identities[issuer+"\x00"+subject]
+	if !ok {
+		return domain.User{}, ErrNotFound
+	}
+	for _, rec := range m.users {
+		if rec.User.ID == userID {
+			return rec.User, nil
+		}
+	}
+	return domain.User{}, ErrNotFound
+}
+
+func (m *Memory) UserByEmail(_ context.Context, email string) (domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.users[strings.ToLower(email)]
+	if !ok {
+		return domain.User{}, ErrNotFound
+	}
+	return rec.User, nil
+}
+
+func (m *Memory) LinkFederatedIdentity(_ context.Context, issuer, subject, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := issuer + "\x00" + subject
+	if existing, ok := m.identities[key]; ok && existing != userID {
+		return ErrConflict
+	}
+	for identity, owner := range m.identities {
+		if owner == userID && strings.HasPrefix(identity, issuer+"\x00") && identity != key {
+			return ErrConflict
+		}
+	}
+	m.identities[key] = userID
+	return nil
+}
+
+func (m *Memory) CreateFederatedUser(_ context.Context, user domain.User, issuer, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	email := strings.ToLower(user.Email)
+	if _, exists := m.users[email]; exists {
+		return ErrConflict
+	}
+	user.Email = email
+	m.users[email] = passwordRecord{User: user, Hash: ""}
+	m.identities[issuer+"\x00"+subject] = user.ID
+	return nil
 }
 
 func (m *Memory) CreateAuthSession(_ context.Context, session domain.AuthSession) error {

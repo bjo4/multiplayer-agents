@@ -26,6 +26,21 @@ type Config struct {
 	ObjectSecure     bool
 	ObjectLocalDir   string
 	SecretKey        string
+	OIDC             OIDC
+}
+
+// OIDC is installation-level trust configuration. It decides who may
+// authenticate at all, so it comes from the environment rather than the API.
+type OIDC struct {
+	Issuer         string
+	ClientID       string
+	ClientSecret   string
+	Scopes         []string
+	AllowedDomains []string
+	Label          string
+	// AllowInsecure permits a plaintext issuer outside loopback. Development
+	// and the end-to-end suite only.
+	AllowInsecure bool
 }
 
 func Load() (Config, error) {
@@ -47,6 +62,15 @@ func Load() (Config, error) {
 		ObjectSecure:     envBool("OBJECT_STORE_SECURE", false),
 		ObjectLocalDir:   env("OBJECT_STORE_LOCAL_DIR", "data/objects"),
 		SecretKey:        os.Getenv("SECRET_ENCRYPTION_KEY"),
+		OIDC: OIDC{
+			Issuer:         strings.TrimRight(os.Getenv("OIDC_ISSUER"), "/"),
+			ClientID:       os.Getenv("OIDC_CLIENT_ID"),
+			ClientSecret:   os.Getenv("OIDC_CLIENT_SECRET"),
+			Scopes:         splitList(env("OIDC_SCOPES", "openid email profile")),
+			AllowedDomains: splitList(os.Getenv("OIDC_ALLOWED_DOMAINS")),
+			Label:          env("OIDC_LABEL", "single sign-on"),
+			AllowInsecure:  envBool("OIDC_ALLOW_INSECURE_ISSUER", false),
+		},
 	}
 	if value := os.Getenv("SESSION_TTL"); value != "" {
 		duration, err := time.ParseDuration(value)
@@ -59,6 +83,21 @@ func Load() (Config, error) {
 		cfg.WorkerToken = "development-worker-token"
 	}
 	return cfg, nil
+}
+
+// splitList accepts both comma and space separated values so OIDC_SCOPES can be
+// written the way the provider documents it.
+func splitList(value string) []string {
+	fields := strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	})
+	var result []string
+	for _, field := range fields {
+		if trimmed := strings.TrimSpace(field); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }
 
 func env(key, fallback string) string {

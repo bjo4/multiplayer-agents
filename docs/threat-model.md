@@ -10,6 +10,15 @@ Agent containers use a read-only root filesystem, non-root identity, dropped
 Linux capabilities, `no-new-privileges`, resource limits, a dedicated volume,
 and an internal Docker network. They do not receive the Docker socket.
 
+Federated sign-in trusts the identity provider named by `OIDC_ISSUER` and
+nothing else. ID token signatures are verified against the provider's JWKS
+before any claim is read, and only asymmetric algorithms are accepted: honouring
+`none` or an HMAC algorithm would let anyone with the public key mint a token.
+An existing local account is adopted by a federated identity only when the
+provider asserts the address is verified, so an attacker who can set their own
+email at the provider cannot take over an account. Federated accounts never
+receive installation administrator rights.
+
 ## Important limitation
 
 Docker containers share the host kernel. This release is suitable for

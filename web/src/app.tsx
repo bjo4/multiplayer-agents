@@ -3,6 +3,7 @@ import {
   AgentManifest,
   AgentVersion,
   APIError,
+  AuthConfig,
   AuditEntry,
   Checkpoint,
   MCPServer,
@@ -52,7 +53,16 @@ function useAsyncError() {
 export function Auth({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
   const [mode, setMode] = useState<"login" | "bootstrap">("bootstrap");
   const [busy, setBusy] = useState(false);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const { error, clear, capture } = useAsyncError();
+  // The callback bounces failures back here rather than rendering a raw error.
+  const [ssoError] = useState(() =>
+    new URLSearchParams(window.location.search).get("ssoError") ?? "",
+  );
+
+  useEffect(() => {
+    void api.authConfig().then(setAuthConfig).catch(() => setAuthConfig(null));
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -129,11 +139,20 @@ export function Auth({ onAuthenticated }: { onAuthenticated: (user: User) => voi
                 placeholder="At least 12 characters"
               />
             </label>
-            {error && <div className="error-banner">{error}</div>}
+            {(error || ssoError) && <div className="error-banner">{error || ssoError}</div>}
             <button className="primary wide" disabled={busy}>
               {busy ? "Working…" : mode === "bootstrap" ? "Initialize platform" : "Sign in"}
             </button>
           </form>
+          {authConfig?.oidcEnabled && (
+            <>
+              <div className="auth-divider"><span>or</span></div>
+              {/* A full navigation, not fetch: the provider redirect must own the tab. */}
+              <a className="secondary wide sso-button" href="/api/v1/auth/oidc/start">
+                Continue with {authConfig.oidcLabel || "single sign-on"}
+              </a>
+            </>
+          )}
           <button className="text-button" onClick={() => { clear(); setMode(mode === "login" ? "bootstrap" : "login"); }}>
             {mode === "login" ? "Set up a new installation" : "This installation is already configured"}
           </button>

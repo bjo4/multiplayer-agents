@@ -173,6 +173,12 @@ export type Checkpoint = {
   createdAt: string;
 };
 
+export type AuthConfig = {
+  passwordLogin: boolean;
+  oidcEnabled: boolean;
+  oidcLabel?: string;
+};
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -211,6 +217,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => request<{ user: User }>("/me"),
+  authConfig: () => request<AuthConfig>("/auth/config"),
   bootstrap: (input: { email: string; name: string; password: string }) =>
     request<{ user: User }>("/bootstrap", { method: "POST", body: JSON.stringify(input) }),
   login: (input: { email: string; password: string }) =>

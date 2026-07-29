@@ -22,6 +22,12 @@ type Store interface {
 
 	Bootstrap(context.Context, domain.User, string) error
 	Authenticate(context.Context, string, string) (domain.User, error)
+
+	UserByFederatedIdentity(ctx context.Context, issuer, subject string) (domain.User, error)
+	UserByEmail(ctx context.Context, email string) (domain.User, error)
+	LinkFederatedIdentity(ctx context.Context, issuer, subject, userID string) error
+	CreateFederatedUser(ctx context.Context, user domain.User, issuer, subject string) error
+
 	CreateAuthSession(context.Context, domain.AuthSession) error
 	UserByAuthSession(context.Context, string) (domain.User, error)
 	DeleteAuthSession(context.Context, string) error
