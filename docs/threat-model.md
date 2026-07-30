@@ -25,7 +25,9 @@ proxy is only a boundary if the Agent cannot route around it: under Docker that
 comes from an internal network, under Kubernetes from a NetworkPolicy the worker
 writes. That policy is inert on a CNI that does not enforce NetworkPolicy, in
 which case Agent Pods have unrestricted egress regardless of the Manifest
-allowlist. See docs/kubernetes.md.
+allowlist. Enforcement is verified against Calico, including a check that an
+Agent Pod cannot open a direct connection to the internet; see
+docs/kubernetes.md.
 
 ## Important limitation
 

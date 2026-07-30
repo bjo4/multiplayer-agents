@@ -32,7 +32,8 @@ sessions while retaining a replayable audit trail.
 - Live per-Session Provider and model switching with immutable defaults
 - Runtime leases with same-Runner Worker restart recovery
 - Horizontally scalable Control Plane with a shared PostgreSQL tool-call queue
-- Pluggable runtime backend: Docker containers or Kubernetes Pods
+- Pluggable runtime backend: Docker containers or Kubernetes Pods, with Agent
+  egress enforcement verified against Calico
 - Helm chart deploying the platform onto Kubernetes with no Docker socket
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay

@@ -218,6 +218,7 @@ func (c *kubeClient) applyNetworkPolicy(ctx context.Context, policy map[string]a
 // podStatus is the slice of a Pod's status this runtime reads.
 type podStatus struct {
 	Phase             string            `json:"phase"`
+	PodIP             string            `json:"podIP"`
 	ContainerStatuses []containerStatus `json:"containerStatuses"`
 }
 

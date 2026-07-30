@@ -60,8 +60,9 @@ cluster-scoped.
 The Control Plane Pod label `app.kubernetes.io/name: agent-platform-control-plane`
 is not cosmetic: the egress NetworkPolicy the worker writes selects Control Plane
 Pods by it. Renaming it cuts Agent Pods off from the platform on a CNI that
-enforces policy. See [Kubernetes](../../docs/kubernetes.md) for what that policy
-does and does not guarantee.
+enforces policy — a case `make e2e-policy` covers directly. See
+[Kubernetes](../../docs/kubernetes.md) for what that policy does and does not
+guarantee.
 
 ## Ingress
 
