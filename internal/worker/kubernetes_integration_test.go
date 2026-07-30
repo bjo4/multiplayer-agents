@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +192,9 @@ func TestIntegrationKubernetesMountsSessionSecrets(t *testing.T) {
 
 func TestIntegrationKubernetesRestoresACheckpoint(t *testing.T) {
 	runtime := integrationRuntime(t)
+	if os.Getenv("CHECKPOINT_URL_REACHABLE") != "true" {
+		t.Skip("set CHECKPOINT_URL_REACHABLE=true when a Control Plane serves /agent/v1/.../checkpoint")
+	}
 	job := integrationJob(t, []string{"sh", "-c",
 		"grep -q restored-state /workspace/.agent-platform/checkpoint"}, time.Second)
 	job.Checkpoint = &domain.RuntimeCheckpoint{
@@ -215,19 +219,34 @@ func TestIntegrationKubernetesRestoresACheckpoint(t *testing.T) {
 	}
 }
 
-func TestIntegrationKubernetesRefusesAnOversizedCheckpoint(t *testing.T) {
+// Checkpoints used to ride in a per-Session Secret, which caps at 1 MB. They
+// are now fetched from the Control Plane, so a checkpoint larger than that has
+// to work.
+func TestIntegrationKubernetesRestoresACheckpointLargerThanASecret(t *testing.T) {
 	runtime := integrationRuntime(t)
-	job := integrationJob(t, []string{"true"}, time.Second)
+	if os.Getenv("CHECKPOINT_URL_REACHABLE") != "true" {
+		t.Skip("set CHECKPOINT_URL_REACHABLE=true when a Control Plane serves /agent/v1/.../checkpoint")
+	}
+	job := integrationJob(t, []string{"sh", "-c",
+		"test \"$(wc -c < /workspace/.agent-platform/checkpoint)\" -gt 1048576"}, time.Second)
 	job.Checkpoint = &domain.RuntimeCheckpoint{
 		ID: uuid.NewString(), Format: "application/octet-stream",
-		Value: make([]byte, checkpointLimit+1),
+		Value: make([]byte, 2<<20),
 	}
-	t.Cleanup(func() { runtime.Cleanup(context.Background(), job.Session.ID) })
+	sessionID := job.Session.ID
+	t.Cleanup(func() { runtime.Cleanup(context.Background(), sessionID) })
 
-	// Better a clear refusal than a Secret the API server rejects with its own
-	// size error halfway through Start.
-	if _, err := runtime.Start(context.Background(), job); err == nil {
-		t.Fatal("an oversized checkpoint was accepted")
+	if _, err := runtime.Start(context.Background(), job); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	code, err := runtime.Wait(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("a checkpoint above the Secret limit did not reach the workspace; exit %d", code)
 	}
 }
 
@@ -371,4 +390,67 @@ func TestIntegrationKubernetesRejectsAnIncompleteStdioRegistration(t *testing.T)
 			t.Errorf("expected a rejection for %+v", call)
 		}
 	}
+}
+
+// Pause has to actually stop the Agent doing work, not merely report success.
+// The probe appends a line every second, so a frozen container stops growing the
+// file and a resumed one starts again.
+func TestIntegrationKubernetesPausesAndResumesAnAgent(t *testing.T) {
+	runtime := integrationRuntime(t)
+	job := integrationJob(t, []string{"sh", "-c",
+		"i=0; while [ $i -lt 600 ]; do echo tick >> /workspace/ticks; i=$((i+1)); sleep 1; done"},
+		600*time.Second)
+	sessionID := job.Session.ID
+	t.Cleanup(func() { runtime.Cleanup(context.Background(), sessionID) })
+
+	if _, err := runtime.Start(context.Background(), job); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForState(t, runtime, sessionID, "running", 90*time.Second)
+
+	// Confirm it is ticking before pausing, or a frozen count proves nothing.
+	before := tickCount(t, runtime, sessionID)
+	time.Sleep(3 * time.Second)
+	running := tickCount(t, runtime, sessionID)
+	if running <= before {
+		t.Fatalf("the probe was not ticking to begin with: %d then %d", before, running)
+	}
+
+	if err := runtime.Pause(context.Background(), sessionID); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	frozen := tickCount(t, runtime, sessionID)
+	time.Sleep(6 * time.Second)
+	if after := tickCount(t, runtime, sessionID); after != frozen {
+		t.Fatalf("the Agent kept working while paused: %d then %d", frozen, after)
+	}
+
+	if err := runtime.Resume(context.Background(), sessionID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if tickCount(t, runtime, sessionID) > frozen {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatal("the Agent did not resume working after Resume")
+}
+
+// tickCount reads the probe's line count out of the container. Reading through
+// a fresh exec also shows exec still works against a paused container, which is
+// what makes Resume reachable.
+func tickCount(t *testing.T, runtime *Kubernetes, sessionID string) int {
+	t.Helper()
+	out, err := runtime.client.execCapture(context.Background(), podName(sessionID),
+		agentContainerName, []string{"sh", "-c", "wc -l < /workspace/ticks 2>/dev/null || echo 0"})
+	if err != nil {
+		t.Fatalf("read tick count: %v", err)
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("tick count %q: %v", out, err)
+	}
+	return count
 }

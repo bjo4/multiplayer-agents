@@ -54,8 +54,11 @@ updates stop crossing instances. See [high availability](../../docs/high-availab
 ## What the worker gets
 
 A ServiceAccount with a namespace-scoped Role over Pods, Secrets,
-`pods/attach`, and NetworkPolicies in `runtimeWorker.runtimeNamespace`. Nothing
-cluster-scoped.
+`pods/attach`, `pods/exec`, and NetworkPolicies in
+`runtimeWorker.runtimeNamespace`. Nothing cluster-scoped.
+
+`pods/attach` drives stdio MCP servers; `pods/exec` is how pause and resume
+signal the Agent's processes, since Kubernetes has no cgroup freezer.
 
 The Control Plane Pod label `app.kubernetes.io/name: agent-platform-control-plane`
 is not cosmetic: the egress NetworkPolicy the worker writes selects Control Plane
@@ -82,3 +85,6 @@ Three flows stay Compose-only because they drive Docker itself —
 `durable_command_flow` detaches a container network and `recovery_flow` restarts
 Compose services — and `oidc_flow` needs an identity provider configured at
 install time.
+
+CI runs this on the default branch and on demand rather than on every push,
+since building a cluster and loading images costs several minutes.

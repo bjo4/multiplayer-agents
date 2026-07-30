@@ -222,18 +222,19 @@ func TestPodSpecSerializesToJSON(t *testing.T) {
 	}
 }
 
-// Kubernetes has no equivalent of the cgroup freezer, so pause is refused
-// rather than silently ignored.
-func TestKubernetesRefusesWhatItCannotDo(t *testing.T) {
+// Pause is signalled rather than frozen, and a failure to signal has to surface
+// so the Session does not sit in `pausing` waiting for a state it never reaches.
+func TestKubernetesReportsAFailedPause(t *testing.T) {
 	runtime := testKubernetes(t)
-	if runtime.Capabilities().Pause {
-		t.Error("Kubernetes claims it can freeze a pod")
+	if !runtime.Capabilities().Pause {
+		t.Fatal("pause is reported as unsupported")
 	}
+	// The API server address does not resolve, so signalling cannot succeed.
 	if err := runtime.Pause(t.Context(), "s-1"); err == nil {
-		t.Error("Pause silently succeeded")
+		t.Error("Pause reported success without reaching the container")
 	}
 	if err := runtime.Resume(t.Context(), "s-1"); err == nil {
-		t.Error("Resume silently succeeded")
+		t.Error("Resume reported success without reaching the container")
 	}
 }
 

@@ -17,10 +17,8 @@ import (
 const (
 	agentContainerName = "agent"
 	toolContainerName  = "mcp-server"
-	// checkpointLimit is what a Kubernetes Secret can carry. Docker streams the
-	// checkpoint through an init container's stdin and has no such ceiling.
-	checkpointLimit = 900 << 10
-	secretMountPath = "/run/secrets/agent-platform"
+	secretMountPath    = "/run/secrets/agent-platform"
+	checkpointPath     = "/workspace/.agent-platform/checkpoint"
 )
 
 // Kubernetes runs each Agent Session as a Pod.
@@ -33,6 +31,9 @@ const (
 type Kubernetes struct {
 	client     *kubeClient
 	ControlURL string
+	// CheckpointImage runs the init container that fetches a restored
+	// checkpoint. It needs a shell, wget, and sha256sum.
+	CheckpointImage string
 	// PolicyEnforced records whether the cluster's CNI enforces NetworkPolicy.
 	// The runtime writes the policy either way; this only affects what the
 	// operator is told.
@@ -44,17 +45,19 @@ func NewKubernetes(config KubernetesConfig, controlURL string) (*Kubernetes, err
 	if err != nil {
 		return nil, err
 	}
-	return &Kubernetes{client: client, ControlURL: controlURL}, nil
+	return &Kubernetes{
+		client: client, ControlURL: controlURL,
+		CheckpointImage: "busybox:1.37",
+	}, nil
 }
 
 func (k *Kubernetes) Namespace() string { return k.client.namespace }
 
-// Capabilities reports what Kubernetes cannot do rather than pretending.
+// Capabilities reports what this runtime can do.
 //
-// There is no API to freeze a running Pod, so pause and resume are refused.
-// stdio MCP servers are executed through the attach subresource.
+// Pause is signalled rather than frozen; see Pause for what that costs.
 func (k *Kubernetes) Capabilities() Capabilities {
-	return Capabilities{Pause: false, StdioTools: true}
+	return Capabilities{Pause: true, StdioTools: true}
 }
 
 func podName(sessionID string) string    { return "agent-platform-session-" + sessionID }
@@ -130,14 +133,6 @@ func (k *Kubernetes) Start(ctx context.Context, job domain.RuntimeJob) (string, 
 		relative := strings.TrimPrefix(secret.MountPath, secretMountPath+"/")
 		data[secretKey(relative)] = base64.StdEncoding.EncodeToString(secret.Value)
 	}
-	if job.Checkpoint != nil {
-		if len(job.Checkpoint.Value) > checkpointLimit {
-			return "", fmt.Errorf(
-				"checkpoint is %d bytes; the Kubernetes runtime carries at most %d",
-				len(job.Checkpoint.Value), checkpointLimit)
-		}
-		data["checkpoint"] = base64.StdEncoding.EncodeToString(job.Checkpoint.Value)
-	}
 	if len(data) > 0 {
 		secret := map[string]any{
 			"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
@@ -202,7 +197,7 @@ func (k *Kubernetes) podSpec(job domain.RuntimeJob, hasSecret bool) map[string]a
 	if job.Checkpoint != nil {
 		env = append(env,
 			kubeEnv("AGENT_PLATFORM_CHECKPOINT_ID", job.Checkpoint.ID),
-			kubeEnv("AGENT_PLATFORM_CHECKPOINT_PATH", "/workspace/.agent-platform/checkpoint"),
+			kubeEnv("AGENT_PLATFORM_CHECKPOINT_PATH", checkpointPath),
 			kubeEnv("AGENT_PLATFORM_CHECKPOINT_FORMAT", job.Checkpoint.Format),
 			kubeEnv("AGENT_PLATFORM_CHECKPOINT_SHA256", job.Checkpoint.SHA256),
 		)
@@ -277,16 +272,7 @@ func (k *Kubernetes) podSpec(job domain.RuntimeJob, hasSecret bool) map[string]a
 		spec["activeDeadlineSeconds"] = manifest.Runtime.TimeoutSecs
 	}
 	if job.Checkpoint != nil {
-		spec["initContainers"] = []any{k.checkpointInitContainer(manifest.Runtime.User)}
-		volumes = append(volumes, map[string]any{
-			"name": "checkpoint",
-			"secret": map[string]any{
-				"secretName":  secretName(sessionID),
-				"defaultMode": 0o400,
-				"items":       []any{map[string]any{"key": "checkpoint", "path": "checkpoint"}},
-			},
-		})
-		spec["volumes"] = volumes
+		spec["initContainers"] = []any{k.checkpointInitContainer(sessionID, job)}
 	}
 
 	return map[string]any{
@@ -301,19 +287,33 @@ func (k *Kubernetes) podSpec(job domain.RuntimeJob, hasSecret bool) map[string]a
 	}
 }
 
-// checkpointInitContainer copies the restored checkpoint into the workspace,
-// mirroring what the Docker runtime does with an init container over stdin.
-func (k *Kubernetes) checkpointInitContainer(runtimeUser string) map[string]any {
+// checkpointInitContainer fetches the restored checkpoint into the workspace.
+//
+// It streams from the Control Plane rather than carrying the bytes in a Secret,
+// which would cap the checkpoint at Kubernetes' 1 MB object limit. The digest
+// is re-checked here so a truncated transfer fails the Pod instead of handing
+// the Agent a partial file.
+func (k *Kubernetes) checkpointInitContainer(sessionID string, job domain.RuntimeJob) map[string]any {
+	script := `set -eu
+mkdir -p "$(dirname "$CHECKPOINT_PATH")"
+wget -q --header="Authorization: Bearer $AGENT_PLATFORM_AGENT_TOKEN" \
+  -O "$CHECKPOINT_PATH" "$CHECKPOINT_URL"
+echo "$AGENT_PLATFORM_CHECKPOINT_SHA256  $CHECKPOINT_PATH" | sha256sum -c -
+chmod 0400 "$CHECKPOINT_PATH"`
 	return map[string]any{
-		"name":  "restore-checkpoint",
-		"image": "busybox:1.37",
-		"command": []string{"sh", "-c",
-			"mkdir -p /workspace/.agent-platform && " +
-				"cp /checkpoint/checkpoint /workspace/.agent-platform/checkpoint && " +
-				"chmod 0400 /workspace/.agent-platform/checkpoint"},
+		"name":            "restore-checkpoint",
+		"image":           k.CheckpointImage,
+		"imagePullPolicy": "IfNotPresent",
+		"command":         []string{"sh", "-c", script},
+		"env": []any{
+			kubeEnv("CHECKPOINT_PATH", checkpointPath),
+			kubeEnv("CHECKPOINT_URL",
+				modelControlURL(k.ControlURL)+"/agent/v1/sessions/"+sessionID+"/checkpoint"),
+			kubeEnv("AGENT_PLATFORM_AGENT_TOKEN", job.AgentToken),
+			kubeEnv("AGENT_PLATFORM_CHECKPOINT_SHA256", job.Checkpoint.SHA256),
+		},
 		"volumeMounts": []any{
 			map[string]any{"name": "workspace", "mountPath": "/workspace"},
-			map[string]any{"name": "checkpoint", "mountPath": "/checkpoint", "readOnly": true},
 		},
 		"securityContext": map[string]any{
 			"readOnlyRootFilesystem":   true,
@@ -376,11 +376,41 @@ func (k *Kubernetes) Inspect(ctx context.Context, sessionID string) (ContainerSt
 	return state, nil
 }
 
-// Pause and Resume are refused: Kubernetes has no equivalent of the cgroup
-// freezer, and silently ignoring the request would leave a Session waiting for
-// a state it will never reach.
-func (k *Kubernetes) Pause(context.Context, string) error  { return ErrUnsupported }
-func (k *Kubernetes) Resume(context.Context, string) error { return ErrUnsupported }
+// Pause stops every process in the Agent container.
+//
+// Kubernetes has no equivalent of Docker's cgroup freezer, so this signals
+// instead: SIGSTOP to every process in the container's PID namespace, which is
+// what a freeze amounts to from the Agent's point of view. Resume sends
+// SIGCONT.
+//
+// It walks /proc rather than using kill -1 so the helper shell does not stop
+// itself before it has finished signalling the rest. The cost is a dependency
+// on the Agent image: it needs a shell and /proc, which a distroless image does
+// not have. A pause against such an image fails, and the worker reports that
+// rather than leaving the Session waiting in `pausing`.
+func (k *Kubernetes) Pause(ctx context.Context, sessionID string) error {
+	return k.signalAgentProcesses(ctx, sessionID, "STOP")
+}
+
+func (k *Kubernetes) Resume(ctx context.Context, sessionID string) error {
+	return k.signalAgentProcesses(ctx, sessionID, "CONT")
+}
+
+func (k *Kubernetes) signalAgentProcesses(ctx context.Context, sessionID, signal string) error {
+	script := `set -eu
+for entry in /proc/[0-9]*; do
+  pid="${entry#/proc/}"
+  [ "$pid" = "$$" ] && continue
+  kill -` + signal + ` "$pid" 2>/dev/null || true
+done`
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := k.client.execIn(ctx, podName(sessionID), agentContainerName, []string{"sh", "-c", script})
+	if err != nil {
+		return fmt.Errorf("signal %s to the Agent container: %w", signal, err)
+	}
+	return nil
+}
 
 func (k *Kubernetes) Stop(ctx context.Context, sessionID string, graceSeconds int) error {
 	err := k.client.deletePod(ctx, podName(sessionID), graceSeconds)

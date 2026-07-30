@@ -56,14 +56,21 @@ async def main() -> None:
         if isinstance(checkpoint_test, dict):
             restored = session.restored_checkpoint()
             if restored is not None:
+                # Report the size rather than megabytes of padding.
+                head = restored.decode(errors="replace").split("\n", 1)[0]
                 await session.message(
-                    "Restored checkpoint: " + restored.decode(errors="replace")
+                    f"Restored checkpoint: {head} ({len(restored)} bytes)"
                 )
                 await session.complete(
                     {"checkpointRestored": True, "checkpointId": session.checkpoint_id}
                 )
                 return
             content = str(checkpoint_test.get("content", "checkpoint state"))
+            # Padding lets a test request a checkpoint larger than a Kubernetes
+            # Secret can carry, which is what the fetch path has to handle.
+            padding = int(checkpoint_test.get("sizeBytes", 0))
+            if padding > len(content):
+                content += "\n" + "x" * (padding - len(content) - 1)
             checkpoint_path = Path("/workspace/validation.checkpoint")
             checkpoint_path.write_text(content, encoding="utf-8")
             checkpoint = await session.upload_checkpoint(

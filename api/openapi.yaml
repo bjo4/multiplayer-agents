@@ -372,6 +372,27 @@ paths:
       responses:
         "201": { description: Artifact stored }
         "413": { description: Artifact exceeds the configured size limit }
+  /agent/v1/sessions/{sessionId}/checkpoint:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      tags: [agent]
+      security:
+        - agentToken: []
+      summary: Download the checkpoint this Session was created from
+      description: >-
+        Lets a runtime stream a restored checkpoint into the workspace instead of
+        carrying the bytes itself, which the Kubernetes runtime needs because a
+        Secret caps at 1 MB. Serves only the one checkpoint named by this
+        Session. The SHA-256 is returned in X-Checkpoint-Sha256 so the runtime
+        can verify the transfer.
+      responses:
+        "200":
+          description: Checkpoint content
+          headers:
+            X-Checkpoint-Sha256:
+              schema: { type: string }
+        "404": { description: "This Session was not created from a checkpoint" }
   /agent/v1/sessions/{sessionId}/checkpoints:
     parameters:
       - $ref: "#/components/parameters/SessionId"

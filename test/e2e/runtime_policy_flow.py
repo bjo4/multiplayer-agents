@@ -81,7 +81,14 @@ def main() -> None:
         workspace_id,
         {
             "agentVersionId": checkpoint_agent["id"],
-            "input": {"checkpointTest": {"content": "durable restored state"}},
+            # Above the 1 MB a Kubernetes Secret can carry, so the checkpoint
+            # has to travel by fetch rather than by mounted Secret.
+            "input": {
+                "checkpointTest": {
+                    "content": "durable restored state",
+                    "sizeBytes": 1_500_000,
+                }
+            },
         },
     )
     api.poll_session(
@@ -113,12 +120,18 @@ def main() -> None:
         timeout=120,
     )
     child_events = api.events(child["id"])
-    if not any(
-        event["type"] == "agent.message.created"
-        and "durable restored state" in event["payload"].get("content", "")
-        for event in child_events
-    ):
+    restored = next(
+        (
+            event["payload"].get("content", "")
+            for event in child_events
+            if event["type"] == "agent.message.created"
+        ),
+        "",
+    )
+    if "durable restored state" not in restored:
         raise RuntimeError("Restored checkpoint content did not reach the child Agent.")
+    if "1500000 bytes" not in restored:
+        raise RuntimeError(f"The checkpoint was truncated in transit: {restored}")
 
     target = "http://agent-platform-model-mock:8000/egress"
     allowed_agent = register_agent(
@@ -177,6 +190,7 @@ def main() -> None:
                 "parentSessionId": parent["id"],
                 "childSessionId": child["id"],
                 "checkpointRestore": "passed",
+                "checkpointAboveSecretLimit": "passed",
                 "allowedEgress": "passed",
                 "deniedEgress": "passed",
             },
