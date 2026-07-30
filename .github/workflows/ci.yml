@@ -10,6 +10,13 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    # The broker's cross-connection delivery is what high availability rests on,
+    # so the NATS-backed tests run here rather than being skipped.
+    services:
+      nats:
+        image: nats:2.11-alpine
+        ports:
+          - 4222:4222
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -19,7 +26,15 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Go tests
+        env:
+          NATS_URL: nats://localhost:4222
         run: go test ./...
+      # The broker publishes from one goroutine into subscriber channels, so it
+      # is worth proving there is no data race in that path.
+      - name: Broker race detector
+        env:
+          NATS_URL: nats://localhost:4222
+        run: go test -race ./internal/broker/
 
   web:
     runs-on: ubuntu-latest

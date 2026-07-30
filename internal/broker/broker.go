@@ -73,6 +73,11 @@ func (m *Memory) SubscribeEvents(sessionID string, ch chan<- domain.Event) (Subs
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		delete(m.events[sessionID], id)
+		// Drop the session's bucket once it is empty. Leaving it behind would
+		// grow the map by one entry per Session for the process's lifetime.
+		if len(m.events[sessionID]) == 0 {
+			delete(m.events, sessionID)
+		}
 	}}, nil
 }
 
@@ -101,6 +106,9 @@ func (m *Memory) SubscribeCommands(sessionID string, ch chan<- domain.SessionCom
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		delete(m.commands[sessionID], id)
+		if len(m.commands[sessionID]) == 0 {
+			delete(m.commands, sessionID)
+		}
 	}}, nil
 }
 
