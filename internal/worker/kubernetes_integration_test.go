@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,6 +261,114 @@ func TestIntegrationKubernetesWritesTheEgressNetworkPolicy(t *testing.T) {
 	for range 2 {
 		if err := runtime.EnsureNetworkPolicy(context.Background()); err != nil {
 			t.Fatalf("EnsureNetworkPolicy: %v", err)
+		}
+	}
+}
+
+func stdioToolCall(t *testing.T, arguments string) StdioToolCall {
+	t.Helper()
+	return StdioToolCall{
+		ID:         uuid.NewString(),
+		SessionID:  uuid.NewString(),
+		ServerID:   uuid.NewString(),
+		Image:      envOr("STDIO_MCP_IMAGE", "multiplayer-agent-platform/stdio-mcp-server:local"),
+		Command:    []string{"python", "-u", "/srv/server.py"},
+		Env:        map[string]string{"MCP_CREDENTIAL": "integration-credential", "E2E_DECLARED": "declared-value"},
+		ProxyToken: "integration-token",
+		RequestID:  "req-" + uuid.NewString(),
+		Params:     json.RawMessage(`{"name":"echo","arguments":` + arguments + `}`),
+		TimeoutSec: 120,
+	}
+}
+
+// The fixture server refuses tools/call before initialize, so a result proves
+// the worker performed the MCP handshake over the attach stream.
+func TestIntegrationKubernetesRunsAStdioMCPTool(t *testing.T) {
+	runtime := integrationRuntime(t)
+	call := stdioToolCall(t, `{"message":"attached tool call"}`)
+
+	response, err := runtime.RunStdioTool(context.Background(), call, StdioLimits{})
+	if err != nil {
+		t.Fatalf("RunStdioTool: %v", err)
+	}
+
+	var envelope struct {
+		ID     string `json:"id"`
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(response, &envelope); err != nil {
+		t.Fatalf("decode: %v (%s)", err, response)
+	}
+	if envelope.ID != call.RequestID {
+		t.Fatalf("answered a different request: %q", envelope.ID)
+	}
+	if len(envelope.Result.Content) == 0 {
+		t.Fatalf("empty tool result: %s", response)
+	}
+
+	text := envelope.Result.Content[0].Text
+	echoed := map[string]any{}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(text, "stdio echo: ")), &echoed); err != nil {
+		t.Fatalf("decode echo: %v (%s)", err, text)
+	}
+	if echoed["credentialPresent"] != true {
+		t.Error("the bound credential did not reach the tool pod")
+	}
+	if echoed["declaredEnv"] != "declared-value" {
+		t.Error("the registered environment was not applied")
+	}
+	arguments, _ := echoed["arguments"].(map[string]any)
+	if arguments["message"] != "attached tool call" {
+		t.Errorf("tool arguments were not forwarded: %+v", arguments)
+	}
+}
+
+// Each call gets its own workload, and nothing may survive it.
+func TestIntegrationKubernetesReapsTheStdioToolPod(t *testing.T) {
+	runtime := integrationRuntime(t)
+	call := stdioToolCall(t, `{"message":"reaped"}`)
+
+	if _, err := runtime.RunStdioTool(context.Background(), call, StdioLimits{}); err != nil {
+		t.Fatalf("RunStdioTool: %v", err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := runtime.client.getPod(context.Background(), toolPodName(call.ID)); isNotFound(err) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatal("the stdio tool pod survived the call")
+}
+
+func TestIntegrationKubernetesReportsAnUnstartableStdioImage(t *testing.T) {
+	runtime := integrationRuntime(t)
+	call := stdioToolCall(t, `{}`)
+	call.Image = "example.invalid/definitely-missing:0"
+	call.TimeoutSec = 20
+	t.Cleanup(func() {
+		_ = runtime.client.deletePod(context.Background(), toolPodName(call.ID), 0)
+	})
+
+	// A pod that never starts must fail the call rather than hang until the
+	// Agent's own timeout.
+	if _, err := runtime.RunStdioTool(context.Background(), call, StdioLimits{}); err == nil {
+		t.Fatal("an unstartable image reported success")
+	}
+}
+
+func TestIntegrationKubernetesRejectsAnIncompleteStdioRegistration(t *testing.T) {
+	runtime := integrationRuntime(t)
+	for _, call := range []StdioToolCall{
+		{ID: uuid.NewString(), Command: []string{"server"}},
+		{ID: uuid.NewString(), Image: "tool:local"},
+	} {
+		if _, err := runtime.RunStdioTool(context.Background(), call, StdioLimits{}); err == nil {
+			t.Errorf("expected a rejection for %+v", call)
 		}
 	}
 }

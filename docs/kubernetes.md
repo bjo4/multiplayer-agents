@@ -49,6 +49,27 @@ before treating the allowlist as a control on Kubernetes. Failing to write the
 policy is logged and not fatal, because a cluster may withhold the permission
 while the proxy still mediates the traffic that goes through it.
 
+## stdio MCP servers
+
+Each call runs in its own throwaway Pod, created with stdin open and driven over
+the attach subresource: the worker writes the MCP `initialize` handshake and the
+`tools/call` to the container's stdin and reads the answer from its stdout,
+matching by JSON-RPC id. The Pod is deleted afterwards, so as under Docker no
+state crosses an approval boundary.
+
+The stream uses the WebSocket channel protocol (`v5.channel.k8s.io`, falling
+back to `v4`), which the apiserver has offered far longer than the SPDY
+transport kubectl historically used and which needs nothing beyond the WebSocket
+dependency already present.
+
+Tool Pods carry the session labels, so the egress NetworkPolicy covers them, and
+they run with the calling Session's egress proxy. The bound Secret arrives as
+`MCP_CREDENTIAL` in the environment, never on the command line. The image's own
+user applies, matching the Docker runtime: the Manifest describes Agents, not
+MCP servers, so there is no declared user to impose.
+
+This needs `create` on `pods/attach` in the runtime namespace.
+
 ## What Kubernetes cannot do
 
 The worker asks the runtime what it supports rather than assuming, so these are
@@ -57,10 +78,6 @@ refused visibly instead of hanging.
 **Pause and resume.** There is no API to freeze a running Pod; Docker uses the
 cgroup freezer. A pause request against a Kubernetes Session returns it to
 `running` with a message saying so, rather than leaving it stuck in `pausing`.
-
-**stdio MCP servers.** Executing one needs an attached stdin and stdout on a
-throwaway workload, which means the attach subresource. Streamable HTTP and SSE
-MCP servers work normally; a stdio call fails with a clear message.
 
 **Checkpoints above 900 KB.** They travel in a per-Session Secret, which
 Kubernetes caps at 1 MB. Docker streams them through an init container's stdin
@@ -101,9 +118,19 @@ go test ./internal/worker -run Integration -v
 Those cover starting a Session to completion, reporting a non-zero exit,
 distinguishing a missing workload from a failed one, mounting Session secrets
 read-only, restoring a checkpoint into the workspace, refusing an oversized one,
-stopping a running Session, and writing the egress policy idempotently. The
-secret and checkpoint cases assert from inside the container, so a mount that
-silently did not arrive fails the test.
+stopping a running Session, writing the egress policy idempotently, and running
+a stdio MCP tool through attach. The secret and checkpoint cases assert from
+inside the container, so a mount that silently did not arrive fails the test.
+
+The stdio case uses the same fixture server as the Docker end-to-end suite,
+which refuses `tools/call` before `initialize`; a result therefore proves the
+handshake actually happened over the attach stream rather than being stubbed.
+Load it into the cluster first:
+
+```bash
+docker compose --profile e2e-images build stdio-mcp-server
+kind load docker-image multiplayer-agent-platform/stdio-mcp-server:local --name agent-platform
+```
 
 The end-to-end suite still runs against Docker only. Wiring a full Agent Session
 through a cluster needs the Control Plane reachable from Agent pods, which is a

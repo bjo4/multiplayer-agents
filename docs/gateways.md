@@ -114,7 +114,8 @@ same row, so any Control Plane instance can take either half. The stored
 envelope is encrypted with the installation key because it carries the
 decrypted MCP credential and the Session's Agent token.
 
-Each call gets its own throwaway container. Tool calls can be individually
+Each call gets its own throwaway container, or Pod on the Kubernetes runtime,
+where it is driven over the attach subresource. Tool calls can be individually
 approved, so a process that outlived a call could carry side effects from an
 approved call into a rejected one; a per-call container makes the approved call
 the unit of isolation. The cost is container startup latency on every call.

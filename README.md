@@ -192,6 +192,6 @@ launched by the runtime worker, never by the Control Plane. OIDC single sign-on
 is implemented; SAML, SCIM, and per-organization identity providers are not. Runtime HTTP/HTTPS egress enforcement and checkpoint-based
 child Session resume are implemented. Several Control Plane instances can run over one PostgreSQL, NATS, and object
 store; see [High availability](docs/high-availability.md). Agent Sessions run as
-Docker containers or Kubernetes Pods; see [Kubernetes](docs/kubernetes.md) for
-what that backend cannot yet do. Hosted tenant provisioning remains a future
+Docker containers or Kubernetes Pods, including stdio MCP servers on both; see
+[Kubernetes](docs/kubernetes.md) for the remaining backend differences. Hosted tenant provisioning remains a future
 milestone.

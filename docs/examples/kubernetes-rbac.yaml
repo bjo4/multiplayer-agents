@@ -22,6 +22,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "secrets"]
     verbs: ["create", "get", "list", "delete"]
+  # stdio MCP servers are driven over the attach subresource: the worker writes
+  # the JSON-RPC handshake to the tool container's stdin and reads its stdout.
+  - apiGroups: [""]
+    resources: ["pods/attach"]
+    verbs: ["create", "get"]
   # The egress policy the worker writes on start-up. Effective only on a CNI
   # that enforces NetworkPolicy; see docs/kubernetes.md.
   - apiGroups: ["networking.k8s.io"]
