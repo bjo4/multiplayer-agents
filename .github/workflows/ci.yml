@@ -83,6 +83,42 @@ jobs:
       - name: OpenAPI matches implemented routes
         run: python test/contract/openapi_routes.py
 
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint chart
+        run: |
+          helm lint deploy/helm/agent-platform \
+            --set secrets.secretEncryptionKey=lint --set secrets.workerToken=lint \
+            --set postgresql.password=lint --set objectStore.secretKey=lint
+      # Rendering catches template errors the linter passes over, and proves
+      # the chart still renders with external dependencies and OIDC on.
+      - name: Render default values
+        run: |
+          helm template agent-platform deploy/helm/agent-platform \
+            --set secrets.secretEncryptionKey=render --set secrets.workerToken=render \
+            --set postgresql.password=render --set objectStore.secretKey=render > /dev/null
+      - name: Render with external dependencies
+        run: |
+          helm template agent-platform deploy/helm/agent-platform \
+            --set secrets.secretEncryptionKey=render --set secrets.workerToken=render \
+            --set postgresql.bundled=false --set postgresql.externalURL=postgres://db/x \
+            --set nats.bundled=false --set nats.externalURL=nats://n:4222 \
+            --set objectStore.bundled=false --set objectStore.externalEndpoint=s3:9000 \
+            --set objectStore.secretKey=render \
+            --set oidc.enabled=true --set oidc.issuer=https://idp.example.com \
+            --set oidc.clientId=id --set oidc.clientSecret=secret \
+            --set web.ingress.enabled=true > /dev/null
+      # The chart must refuse rather than silently generate a key that a later
+      # upgrade would rotate, making every stored secret unreadable.
+      - name: Refuses to render without secrets
+        run: |
+          if helm template agent-platform deploy/helm/agent-platform > /dev/null 2>&1; then
+            echo "the chart rendered without an encryption key"; exit 1
+          fi
+
   compose:
     runs-on: ubuntu-latest
     steps:

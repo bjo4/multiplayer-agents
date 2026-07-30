@@ -1,0 +1,130 @@
+{{- $fullname := include "agent-platform.fullname" . -}}
+{{- if .Values.runtimeWorker.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.runtimeWorker.runtimeNamespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+---
+# Namespace-scoped only: the worker never needs cluster-wide rights.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-worker
+  namespace: {{ .Values.runtimeWorker.runtimeNamespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+rules:
+  # Agent Pods, and the per-Session Secret carrying Manifest secret bindings
+  # and any restored checkpoint.
+  - apiGroups: [""]
+    resources: ["pods", "secrets"]
+    verbs: ["create", "get", "list", "delete"]
+  # stdio MCP servers are driven over the attach subresource.
+  - apiGroups: [""]
+    resources: ["pods/attach"]
+    verbs: ["create", "get"]
+  # The Agent egress policy the worker writes on start-up.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-worker
+  namespace: {{ .Values.runtimeWorker.runtimeNamespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-worker
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-worker
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-runtime-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: agent-platform-runtime-worker
+spec:
+  replicas: {{ .Values.runtimeWorker.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-platform-runtime-worker
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-platform.labels" . | nindent 8 }}
+        app.kubernetes.io/name: agent-platform-runtime-worker
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ $fullname }}-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: runtime-worker
+          image: {{ include "agent-platform.image" (dict "Values" .Values "Chart" .Chart "repository" .Values.image.runtimeWorker) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            # No Docker socket: Sessions are Pods, created through the cluster
+            # API with the worker's own service account.
+            - name: RUNTIME_PROVIDER
+              value: kubernetes
+            - name: RUNTIME_NAMESPACE
+              value: {{ .Values.runtimeWorker.runtimeNamespace | quote }}
+            - name: CONTROL_PLANE_URL
+              value: "http://{{ include "agent-platform.controlPlaneHost" . }}"
+            # Agent Pods dial this, so it must be the in-cluster Service.
+            - name: AGENT_CONTROL_URL
+              value: "ws://{{ include "agent-platform.controlPlaneHost" . }}"
+            - name: RUNNER_ID
+              value: {{ .Values.runtimeWorker.runnerId | quote }}
+            - name: MAX_CONCURRENT_SESSIONS
+              value: {{ .Values.runtimeWorker.maxConcurrentSessions | quote }}
+            - name: MCP_STDIO_MEMORY_MB
+              value: {{ .Values.runtimeWorker.stdioLimits.memoryMB | quote }}
+            - name: MCP_STDIO_CPUS
+              value: {{ .Values.runtimeWorker.stdioLimits.cpus | quote }}
+            - name: MCP_STDIO_PIDS_LIMIT
+              value: {{ .Values.runtimeWorker.stdioLimits.pidsLimit | quote }}
+            - name: WORKER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: WORKER_TOKEN}
+          resources:
+            {{- toYaml .Values.runtimeWorker.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+      {{- with .Values.runtimeWorker.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runtimeWorker.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runtimeWorker.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

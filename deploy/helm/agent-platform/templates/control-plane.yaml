@@ -1,0 +1,165 @@
+{{- $fullname := include "agent-platform.fullname" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-control-plane
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: agent-platform-control-plane
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: agent-platform-control-plane
+    app.kubernetes.io/instance: {{ .Release.Name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-control-plane
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: agent-platform-control-plane
+spec:
+  replicas: {{ .Values.controlPlane.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-platform-control-plane
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-platform.labels" . | nindent 8 }}
+        # The egress NetworkPolicy the runtime worker writes selects Control
+        # Plane Pods by this exact label. Renaming it silently cuts Agent Pods
+        # off from the platform on a CNI that enforces policy.
+        app.kubernetes.io/name: agent-platform-control-plane
+      {{- with .Values.controlPlane.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      {{- if or .Values.postgresql.bundled .Values.objectStore.bundled }}
+      # The Control Plane exits when it cannot reach PostgreSQL or the object
+      # store, so without this a first install crash-loops until the bundled
+      # dependencies accept connections. It converges either way, but the
+      # restart count reads like a failure.
+      initContainers:
+        - name: wait-for-dependencies
+          image: {{ .Values.postgresql.image }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              {{- if .Values.postgresql.bundled }}
+              until pg_isready -h {{ include "agent-platform.fullname" . }}-postgresql -U {{ .Values.postgresql.username }}; do
+                echo "waiting for postgresql"; sleep 2
+              done
+              {{- end }}
+              {{- if .Values.objectStore.bundled }}
+              until nc -z {{ include "agent-platform.fullname" . }}-minio 9000; do
+                echo "waiting for the object store"; sleep 2
+              done
+              {{- end }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+      {{- end }}
+      containers:
+        - name: control-plane
+          image: {{ include "agent-platform.image" (dict "Values" .Values "Chart" .Chart "repository" .Values.image.controlPlane) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ADDRESS
+              value: ":8080"
+            {{- if .Values.postgresql.bundled }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: POSTGRES_PASSWORD}
+            {{- end }}
+            - name: DATABASE_URL
+              value: {{ include "agent-platform.databaseURL" . | quote }}
+            - name: NATS_URL
+              value: {{ include "agent-platform.natsURL" . | quote }}
+            - name: PUBLIC_URL
+              value: {{ .Values.publicURL | quote }}
+            - name: COOKIE_SECURE
+              value: {{ .Values.cookieSecure | quote }}
+            - name: MIGRATIONS_DIR
+              value: /app/migrations
+            - name: OBJECT_STORE_ENDPOINT
+              value: {{ include "agent-platform.objectEndpoint" . | quote }}
+            - name: OBJECT_STORE_BUCKET
+              value: {{ .Values.objectStore.bucket | quote }}
+            - name: OBJECT_STORE_ACCESS_KEY
+              value: {{ .Values.objectStore.accessKey | quote }}
+            - name: OBJECT_STORE_SECURE
+              value: {{ .Values.objectStore.secure | quote }}
+            - name: OBJECT_STORE_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: OBJECT_STORE_SECRET_KEY}
+            - name: SECRET_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: SECRET_ENCRYPTION_KEY}
+            - name: WORKER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: WORKER_TOKEN}
+            {{- if .Values.oidc.enabled }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.oidc.clientId | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ include "agent-platform.secretName" . }}, key: OIDC_CLIENT_SECRET}
+            - name: OIDC_SCOPES
+              value: {{ .Values.oidc.scopes | quote }}
+            - name: OIDC_ALLOWED_DOMAINS
+              value: {{ .Values.oidc.allowedDomains | quote }}
+            - name: OIDC_LABEL
+              value: {{ .Values.oidc.label | quote }}
+            - name: OIDC_ALLOW_INSECURE_ISSUER
+              value: {{ .Values.oidc.allowInsecureIssuer | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+      {{- with .Values.controlPlane.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controlPlane.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controlPlane.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

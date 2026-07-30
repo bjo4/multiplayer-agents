@@ -1,0 +1,133 @@
+# Values for the agent-platform chart. See deploy/helm/README.md.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  registry: ""
+  pullPolicy: IfNotPresent
+  # Defaults to .Chart.AppVersion when empty.
+  tag: ""
+  controlPlane: multiplayer-agent-platform-control-plane
+  runtimeWorker: multiplayer-agent-platform-runtime-worker
+  web: multiplayer-agent-platform-web
+imagePullSecrets: []
+
+# Public origin the browser reaches. Cookies and the OIDC redirect URI derive
+# from it, so it has to match reality.
+publicURL: http://localhost:8080
+# Set true when publicURL is https; browsers reject Secure cookies over http.
+cookieSecure: false
+
+# Installation secrets. Either set every value here or point existingSecret at
+# a Secret carrying the same keys.
+#
+# secretEncryptionKey must be 32 random bytes as unpadded base64:
+#   openssl rand -base64 32 | tr -d '='
+# Back it up separately from PostgreSQL. Replacing it makes every stored
+# Secret Store value unreadable.
+secrets:
+  existingSecret: ""
+  secretEncryptionKey: ""
+  workerToken: ""
+
+controlPlane:
+  # The Control Plane is stateless; see docs/high-availability.md before
+  # raising this, since it requires shared PostgreSQL, NATS, and object store.
+  replicaCount: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+runtimeWorker:
+  replicaCount: 1
+  # Stable identity for the Runner. Session leases are reclaimed only by a
+  # Worker with the same runnerId, so do not randomise it.
+  runnerId: kubernetes
+  maxConcurrentSessions: 4
+  # Namespace Agent Pods are created in. Created by this chart when
+  # createNamespace is true.
+  runtimeNamespace: agent-platform-runtime
+  createNamespace: true
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  # Ceilings for stdio MCP tool Pods, which no Agent Manifest describes.
+  stdioLimits:
+    memoryMB: 256
+    cpus: 0.5
+    pidsLimit: 128
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  replicaCount: 1
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts:
+      - host: agent-platform.example.com
+        paths: [{path: /, pathType: Prefix}]
+    tls: []
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# PostgreSQL. The bundled instance is single-replica with no backups and is
+# meant for evaluation; point at a managed database for anything real.
+postgresql:
+  bundled: true
+  image: postgres:17-alpine
+  database: agent_platform
+  username: agent_platform
+  password: ""
+  storage: 8Gi
+  storageClass: ""
+  # Used when bundled is false. Overrides everything above.
+  externalURL: ""
+
+# NATS carries live events and commands. Required for more than one Control
+# Plane replica; without it each replica falls back to an in-process broker.
+nats:
+  bundled: true
+  image: nats:2.11-alpine
+  storage: 1Gi
+  storageClass: ""
+  externalURL: ""
+
+# S3-compatible storage for artifacts and checkpoints.
+objectStore:
+  bundled: true
+  image: minio/minio:latest
+  bucket: agent-platform
+  accessKey: agent-platform
+  secretKey: ""
+  storage: 20Gi
+  storageClass: ""
+  secure: false
+  # Used when bundled is false.
+  externalEndpoint: ""
+
+# Optional OIDC single sign-on. See docs/authentication.md.
+oidc:
+  enabled: false
+  issuer: ""
+  clientId: ""
+  clientSecret: ""
+  scopes: "openid email profile"
+  allowedDomains: ""
+  label: single sign-on
+  # Development only. Never set with a real identity provider.
+  allowInsecureIssuer: false

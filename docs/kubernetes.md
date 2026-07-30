@@ -132,6 +132,9 @@ docker compose --profile e2e-images build stdio-mcp-server
 kind load docker-image multiplayer-agent-platform/stdio-mcp-server:local --name agent-platform
 ```
 
-The end-to-end suite still runs against Docker only. Wiring a full Agent Session
-through a cluster needs the Control Plane reachable from Agent pods, which is a
-deployment topology rather than a runtime concern.
+The end-to-end suite also runs against a cluster. `make e2e-kubernetes` deploys
+the platform with the Helm chart and drives the same flows through it, so Agent
+Sessions genuinely run as Pods and reach the Control Plane as an in-cluster
+Service. Three flows stay Compose-only because they drive Docker itself or need
+an identity provider configured at install time; see
+[the chart README](../deploy/helm/README.md).
