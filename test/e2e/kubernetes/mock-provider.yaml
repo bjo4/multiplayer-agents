@@ -1,0 +1,47 @@
+# The end-to-end fixture Provider, deployed in-cluster so the Control Plane can
+# reach it by service name. Its source arrives through a ConfigMap built from
+# test/e2e/ by run.sh, so there is one copy of the mock.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-platform-model-mock
+spec:
+  ports:
+    - port: 8000
+      targetPort: 8000
+  selector:
+    app: e2e-mock-provider
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-mock-provider
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: e2e-mock-provider
+  template:
+    metadata:
+      labels:
+        app: e2e-mock-provider
+    spec:
+      containers:
+        - name: mock
+          image: python:3.13-alpine
+          command: ["python", "/srv/mock_provider.py"]
+          workingDir: /srv
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - name: src
+              mountPath: /srv
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 3
+      volumes:
+        - name: src
+          configMap:
+            name: e2e-mock-provider

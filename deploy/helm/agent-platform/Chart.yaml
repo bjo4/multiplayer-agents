@@ -1,0 +1,9 @@
+apiVersion: v2
+name: agent-platform
+description: Self-hosted runtime for operating collaborative AI agents
+type: application
+version: 0.1.0
+appVersion: "0.2.0"
+home: https://github.com/bjo4/multiplayer-agents
+sources:
+  - https://github.com/bjo4/multiplayer-agents

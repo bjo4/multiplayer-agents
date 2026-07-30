@@ -33,6 +33,7 @@ sessions while retaining a replayable audit trail.
 - Runtime leases with same-Runner Worker restart recovery
 - Horizontally scalable Control Plane with a shared PostgreSQL tool-call queue
 - Pluggable runtime backend: Docker containers or Kubernetes Pods
+- Helm chart deploying the platform onto Kubernetes with no Docker socket
 - Agent WebSocket reconnection with idempotent resend of unacknowledged events
 - Database-backed Session commands with Agent ACK and reconnect replay
 - Controller handoff UI plus persisted Checkpoint listing and downloads
@@ -100,6 +101,7 @@ See [Agent Protocol](docs/agent-protocol.md),
 [Authentication](docs/authentication.md),
 [High availability](docs/high-availability.md),
 [Kubernetes](docs/kubernetes.md),
+[Helm chart](deploy/helm/README.md),
 [Threat Model](docs/threat-model.md), the
 [OpenAPI contract](api/openapi.yaml), and the
 [Manifest JSON Schema](schemas/agent-manifest.schema.json).
@@ -193,5 +195,6 @@ is implemented; SAML, SCIM, and per-organization identity providers are not. Run
 child Session resume are implemented. Several Control Plane instances can run over one PostgreSQL, NATS, and object
 store; see [High availability](docs/high-availability.md). Agent Sessions run as
 Docker containers or Kubernetes Pods, including stdio MCP servers on both; see
-[Kubernetes](docs/kubernetes.md) for the remaining backend differences. Hosted tenant provisioning remains a future
+[Kubernetes](docs/kubernetes.md) for the remaining backend differences. A Helm
+chart deploys the platform itself onto a cluster. Hosted tenant provisioning remains a future
 milestone.
