@@ -59,6 +59,20 @@ missed.
 
 ## Verifying it
 
+The broker's cross-connection delivery is the property everything live depends
+on, so it is asserted directly. Those tests need a NATS server and skip without
+one; CI runs them against a service container.
+
+```bash
+docker run --rm -d -p 4222:4222 nats:2.11-alpine
+NATS_URL=nats://localhost:4222 go test -race ./internal/broker/
+```
+
+They cover an event published on one connection arriving on another, the same
+for commands, session and topic isolation, and the deliberate message loss when
+a subscriber stops reading — a publisher must never block, which is why events
+and commands are persisted and replayed rather than trusted to the broker.
+
 `make e2e-ha` starts a second Control Plane over the same infrastructure and
 points the runtime worker at it while Agents keep talking to the first. A stdio
 MCP tool call is then submitted by one instance and claimed by the other, so it
