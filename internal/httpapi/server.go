@@ -135,6 +135,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /agent/v1/sessions/{sessionID}/connect", s.agentConnect)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/artifacts", s.agentArtifactUpload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/checkpoints", s.agentCheckpointUpload)
+	s.mux.HandleFunc("GET /agent/v1/sessions/{sessionID}/checkpoint", s.agentCheckpointDownload)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/models/{binding}/chat/completions", s.agentModelCompletion)
 	s.mux.HandleFunc("POST /agent/v1/sessions/{sessionID}/mcp/{serverID}/tools/{toolName}", s.agentMCPToolCall)
 
@@ -1030,6 +1031,45 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, artifact.Name))
 	w.Header().Set("Cache-Control", "private, max-age=0")
 	_, _ = io.Copy(w, content)
+}
+
+// agentCheckpointDownload serves the checkpoint a Session was created from,
+// authenticated by that Session's own Agent token.
+//
+// It exists so a runtime can stream a restored checkpoint into the workspace
+// instead of carrying the bytes itself. The Kubernetes runtime used a per-
+// Session Secret, which caps at 1 MB; fetching removes that ceiling.
+//
+// This exposes nothing new to the Agent: the same bytes are mounted into its
+// workspace either way. It serves only the one checkpoint named by this
+// Session, so a compromised Agent cannot walk the organization's checkpoints.
+func (s *Server) agentCheckpointDownload(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.authenticateAgentRequest(w, r)
+	if !ok {
+		return
+	}
+	if session.CheckpointID == "" {
+		writeError(w, http.StatusNotFound, "no_checkpoint", "This Session was not created from a checkpoint.")
+		return
+	}
+	checkpoint, err := s.store.Checkpoint(r.Context(), session.CheckpointID)
+	if err != nil || checkpoint.AgentVersionID != session.AgentVersionID {
+		writeError(w, http.StatusNotFound, "checkpoint_not_found", "Checkpoint not found.")
+		return
+	}
+	content, err := s.objects.Get(r.Context(), checkpoint.ObjectKey)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "checkpoint_content_missing", "Checkpoint content is unavailable.")
+		return
+	}
+	defer content.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	// The runtime verifies this before handing the bytes to the Agent.
+	w.Header().Set("X-Checkpoint-Sha256", checkpoint.SHA256)
+	w.Header().Set("Cache-Control", "private, max-age=0")
+	if _, err := io.Copy(w, io.LimitReader(content, s.config.MaxArtifactBytes)); err != nil {
+		s.log.Warn("stream checkpoint to agent", "sessionId", session.ID, "error", err)
+	}
 }
 
 func (s *Server) downloadCheckpoint(w http.ResponseWriter, r *http.Request) {

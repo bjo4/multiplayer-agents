@@ -131,6 +131,12 @@ variables:
 Python Agents can call `session.restored_checkpoint()` to read the bytes. It
 returns `None` for a Session that was not started from a checkpoint.
 
+How the bytes arrive depends on the runtime. Docker streams them through an
+init container; Kubernetes fetches them from
+`GET /agent/v1/sessions/{sessionId}/checkpoint` with the Session's Agent token
+and verifies the digest before the Agent starts. Either way the Agent sees the
+same file at the same path.
+
 ## Runtime network egress
 
 The worker configures standard `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, and

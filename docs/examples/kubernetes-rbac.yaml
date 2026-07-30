@@ -27,6 +27,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods/attach"]
     verbs: ["create", "get"]
+  # Pause and resume signal the Agent's processes, since Kubernetes has no
+  # equivalent of the cgroup freezer.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
   # The egress policy the worker writes on start-up. Effective only on a CNI
   # that enforces NetworkPolicy; see docs/kubernetes.md.
   - apiGroups: ["networking.k8s.io"]

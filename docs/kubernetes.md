@@ -16,6 +16,9 @@ Select it with `RUNTIME_PROVIDER=kubernetes` on the worker.
 | `KUBERNETES_CA_CERT` | PEM CA bundle when running outside the cluster |
 | `KUBERNETES_INSECURE_SKIP_VERIFY` | Local testing only; makes the connection interceptable |
 
+The worker needs `create` on `pods`, `secrets`, `pods/attach`, `pods/exec`, and
+`networkpolicies` in its runtime namespace. Nothing cluster-scoped.
+
 In-cluster the worker reads its credentials from the projected service account
 and needs no configuration beyond `RUNTIME_PROVIDER` and the namespace.
 
@@ -81,19 +84,33 @@ MCP servers, so there is no declared user to impose.
 
 This needs `create` on `pods/attach` in the runtime namespace.
 
-## What Kubernetes cannot do
+## Pause and resume
 
-The worker asks the runtime what it supports rather than assuming, so these are
-refused visibly instead of hanging.
+Kubernetes has no equivalent of Docker's cgroup freezer, so a pause is signalled
+instead: `SIGSTOP` to every process in the Agent container's PID namespace,
+`SIGCONT` to resume. From the Agent's point of view that is what a freeze
+amounts to.
 
-**Pause and resume.** There is no API to freeze a running Pod; Docker uses the
-cgroup freezer. A pause request against a Kubernetes Session returns it to
-`running` with a message saying so, rather than leaving it stuck in `pausing`.
+The signalling walks `/proc` rather than using `kill -1`, so the helper shell
+does not stop itself before it has finished with the rest. It needs `create` on
+`pods/exec`, and it needs the Agent image to have a shell and `/proc` — a
+distroless image cannot be paused this way. A pause that fails is reported
+rather than leaving the Session stuck in `pausing`.
 
-**Checkpoints above 900 KB.** They travel in a per-Session Secret, which
-Kubernetes caps at 1 MB. Docker streams them through an init container's stdin
-and has no such limit. An oversized checkpoint is refused at Start rather than
-failing partway through.
+## Checkpoints
+
+A restored checkpoint is fetched by an init container from
+`GET /agent/v1/sessions/{id}/checkpoint`, authenticated with the Session's own
+Agent token, and its SHA-256 is re-checked before the Agent starts so a
+truncated transfer fails the Pod rather than handing over a partial file.
+
+Carrying the bytes in a per-Session Secret would cap them at Kubernetes' 1 MB
+object limit. The endpoint exposes nothing new: the same bytes are mounted into
+the Agent's workspace either way, and it serves only the one checkpoint the
+Session was created from.
+
+The init container image is `busybox:1.37` by default and needs a shell, `wget`,
+and `sha256sum`.
 
 ## RBAC
 
@@ -104,6 +121,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "secrets"]
     verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/attach", "pods/exec"]
+    verbs: ["create", "get"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["create", "get", "list"]
@@ -128,9 +148,10 @@ go test ./internal/worker -run Integration -v
 
 Those cover starting a Session to completion, reporting a non-zero exit,
 distinguishing a missing workload from a failed one, mounting Session secrets
-read-only, restoring a checkpoint into the workspace, refusing an oversized one,
-stopping a running Session, writing the egress policy idempotently, and running
-a stdio MCP tool through attach. The secret and checkpoint cases assert from
+read-only, stopping a running Session, writing the egress policy idempotently,
+running a stdio MCP tool through attach, and pausing and resuming an Agent —
+that last one by watching a counter inside the container stop and start again,
+so a pause that reported success without freezing anything would fail. The secret and checkpoint cases assert from
 inside the container, so a mount that silently did not arrive fails the test.
 
 The stdio case uses the same fixture server as the Docker end-to-end suite,
