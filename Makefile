@@ -1,4 +1,4 @@
-.PHONY: test build compose-check sample e2e e2e-ha e2e-kubernetes e2e-down helm-lint
+.PHONY: test build compose-check sample e2e e2e-ha e2e-kubernetes e2e-policy e2e-down helm-lint
 
 test:
 	go test ./...
@@ -46,6 +46,11 @@ e2e-ha:
 # helm, and a cluster; see deploy/helm/README.md.
 e2e-kubernetes:
 	bash test/e2e/kubernetes/run.sh
+
+# Builds a Calico cluster and proves the Agent egress NetworkPolicy is enforced.
+# Set KEEP=true to leave the cluster running.
+e2e-policy:
+	bash test/e2e/kubernetes/policy-check.sh
 
 helm-lint:
 	helm lint deploy/helm/agent-platform \

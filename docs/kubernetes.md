@@ -49,6 +49,17 @@ before treating the allowlist as a control on Kubernetes. Failing to write the
 policy is logged and not fatal, because a cluster may withhold the permission
 while the proxy still mediates the traffic that goes through it.
 
+Enforcement is verified against Calico rather than assumed. `make e2e-policy`
+builds a kind cluster with Calico in place of kindnet and asserts that a Pod
+carrying the Session labels cannot open a connection to the internet, that it
+can still reach the Control Plane, and that DNS still resolves.
+
+Two details make those assertions mean something. The forbidden probe dials an
+IP rather than a name, because an unresolvable name fails identically to a
+blocked connection — that alone would let the test pass with no policy at all.
+And every case runs an unlabelled Pod through the same probe first: if the
+cluster simply has no route out, the test says so instead of reporting success.
+
 ## stdio MCP servers
 
 Each call runs in its own throwaway Pod, created with stdin open and driven over
