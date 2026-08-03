@@ -9,6 +9,7 @@ suite are what put the numbers there.
 from __future__ import annotations
 
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -47,8 +48,30 @@ def series_names(body: str) -> set[str]:
     return names
 
 
+def poll_scrape(base: str, needle: str, timeout: float = 10.0) -> str:
+    """Scrape until `needle` appears.
+
+    A request is counted in a deferred block that runs after the handler
+    returns, which can be marginally after the client has its response. The
+    window is tiny, but "send a request, then scrape" would race it.
+    """
+    deadline = time.monotonic() + timeout
+    body = ""
+    while time.monotonic() < deadline:
+        body = scrape(base)
+        if needle in body:
+            return body
+        time.sleep(0.3)
+    raise AssertionError(f"{base}: {needle!r} never appeared in the scrape")
+
+
 def check_control_plane() -> None:
-    body = scrape(CONTROL_PLANE_METRICS)
+    # Asserted against traffic this flow just caused, rather than against
+    # whatever earlier flows happen to have touched: the login above is the one
+    # request guaranteed to have reached this instance.
+    body = poll_scrape(
+        CONTROL_PLANE_METRICS, 'http_requests_total{route="/api/v1/auth/login"'
+    )
     require(
         body,
         "control plane",
@@ -57,9 +80,6 @@ def check_control_plane() -> None:
         "http_request_duration_seconds_bucket",
         "go_goroutines ",
     )
-    # The suite has driven real traffic by now, so these must have moved.
-    if 'http_requests_total{route="/healthz"' not in body:
-        raise AssertionError("control plane: no request was ever counted")
     print("control plane exposes", len(series_names(body)), "metric families")
 
 
@@ -78,31 +98,42 @@ def check_no_tenant_identifiers(body: str) -> None:
             raise AssertionError(f"a tenant identifier reached a label: {canary}")
 
 
-def check_api_port_does_not_serve_metrics() -> None:
+def check_public_origin_does_not_serve_metrics() -> None:
+    """The address browsers reach must never hand out the registry.
+
+    Under Compose that address is the web proxy: it serves the console and
+    forwards /api and /agent to the Control Plane, so /metrics falls through to
+    the single-page app rather than 404ing. The status is therefore not the
+    thing to assert on — what matters is that nothing there answers with an
+    exposition. That the API mux itself has no /metrics route is covered by
+    TestMetricsAreNotMountedOnTheAPI, which can address the mux directly.
+    """
     try:
         with urllib.request.urlopen(f"{api.BASE_URL}/metrics", timeout=10) as response:
-            status = response.status
+            body = response.read().decode(errors="replace")
     except urllib.error.HTTPError as error:
-        status = error.code
-    if status != 404:
+        body = error.read().decode(errors="replace")
+    if "# TYPE " in body or "http_requests_total" in body:
         raise AssertionError(
-            f"the API port served /metrics with status {status}; "
-            "the registry must not be reachable where tenants are"
+            "the public origin served the metrics registry; it must only be "
+            "reachable on the metrics listener"
         )
 
 
 def check_worker() -> None:
-    body = scrape(WORKER_METRICS)
-    require(
-        body,
-        "worker",
-        "# TYPE agent_runtime_claims_total counter",
-        "go_goroutines ",
-    )
-    # Every earlier flow started a Session on this Runner.
-    if "agent_session_starts_total" not in body:
-        raise AssertionError("worker: no Session start was ever counted")
+    # The Worker polls the job queue on a timer, so this appears whether or not
+    # anything has run on it. Session counters are only reported, not asserted:
+    # they depend on earlier flows, and this flow should say something useful
+    # when it is run on its own.
+    body = poll_scrape(WORKER_METRICS, "agent_runtime_claims_total{")
+    require(body, "worker", "go_goroutines ")
+    starts = [
+        line
+        for line in body.splitlines()
+        if line.startswith("agent_session_starts_total{")
+    ]
     print("worker exposes", len(series_names(body)), "metric families")
+    print("worker session starts:", starts or "none yet")
 
 
 def main() -> None:
@@ -113,7 +144,7 @@ def main() -> None:
     )
     check_control_plane()
     check_no_tenant_identifiers(scrape(CONTROL_PLANE_METRICS))
-    check_api_port_does_not_serve_metrics()
+    check_public_origin_does_not_serve_metrics()
     check_worker()
     print("metrics flow passed")
 
