@@ -34,7 +34,7 @@ func federatedServer(t *testing.T, allowedDomains []string) (*Server, *store.Mem
 			ClientSecret:   "secret",
 			AllowedDomains: allowedDomains,
 		},
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAuthConfigReportsSingleSignOnDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := New(memory, broker.NewMemory(), objects, config.Config{}, slog.New(slog.DiscardHandler))
+	server, err := New(memory, broker.NewMemory(), objects, config.Config{}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestNewRefusesUnusableSingleSignOnConfiguration(t *testing.T) {
 			ClientID: "client-1",
 			// No client secret.
 		},
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler), nil)
 	if err == nil {
 		t.Fatal("an unusable SSO configuration started anyway")
 	}
@@ -323,4 +323,3 @@ func TestLoginStateRequiresACookie(t *testing.T) {
 		t.Fatal("a callback without any state cookie was accepted")
 	}
 }
-

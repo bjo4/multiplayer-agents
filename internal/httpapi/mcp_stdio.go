@@ -131,7 +131,14 @@ func (s *Server) callMCPOverStdio(
 }
 
 // awaitMCPToolCall blocks until any Control Plane instance records an answer.
+//
+// This is the platform's one cross-instance rendezvous, so how long it takes is
+// the clearest measure of whether a multi-instance deployment is healthy: the
+// wait spans a Worker claiming the call, running a container, and writing the
+// result back where a different instance can read it.
 func (s *Server) awaitMCPToolCall(ctx context.Context, execID string) (json.RawMessage, error) {
+	started := time.Now()
+	defer func() { s.metrics.mcpWait.With().Observe(time.Since(started).Seconds()) }()
 	deadline := time.Now().Add(mcpCallTimeout + 15*time.Second)
 	ticker := time.NewTicker(mcpExecPoll)
 	defer ticker.Stop()

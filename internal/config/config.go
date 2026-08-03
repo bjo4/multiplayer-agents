@@ -9,7 +9,11 @@ import (
 )
 
 type Config struct {
-	Address          string
+	Address string
+	// MetricsAddress carries the Prometheus endpoint on its own listener. The
+	// API address is reachable by tenants and the registry is operational
+	// detail, so the two are never served together. Empty disables the endpoint.
+	MetricsAddress   string
 	PublicURL        string
 	DatabaseURL      string
 	NATSURL          string
@@ -46,6 +50,7 @@ type OIDC struct {
 func Load() (Config, error) {
 	cfg := Config{
 		Address:          env("ADDRESS", ":8080"),
+		MetricsAddress:   envOptional("METRICS_ADDRESS", ":9090"),
 		PublicURL:        strings.TrimRight(env("PUBLIC_URL", "http://localhost:8080"), "/"),
 		DatabaseURL:      os.Getenv("DATABASE_URL"),
 		NATSURL:          os.Getenv("NATS_URL"),
@@ -102,6 +107,16 @@ func splitList(value string) []string {
 
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+// envOptional tells an unset variable apart from one deliberately set empty,
+// which is how an endpoint is turned off. env cannot: it reads both as absent
+// and hands back the fallback, so METRICS_ADDRESS="" would still open a port.
+func envOptional(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
 		return value
 	}
 	return fallback

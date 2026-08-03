@@ -31,13 +31,12 @@ func stdioServer(t *testing.T) (*Server, *store.Memory) {
 	}
 	server, err := New(memory, broker.NewMemory(), objects, config.Config{
 		MaxRequestBytes: 1 << 20,
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
 	return server, memory
 }
-
 
 // submitStdioCall drives callMCPOverStdio far enough to queue the row, then
 // abandons the wait so the test does not block for the full timeout.

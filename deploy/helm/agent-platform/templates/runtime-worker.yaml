@@ -60,6 +60,30 @@ subjects:
     name: {{ $fullname }}-worker
     namespace: {{ .Release.Namespace }}
 ---
+{{- if .Values.metrics.enabled }}
+# The Worker takes no inbound traffic of its own; this Service exists only so a
+# scraper has a stable target for it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-runtime-worker-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/name: agent-platform-runtime-worker
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    app.kubernetes.io/name: agent-platform-runtime-worker
+    app.kubernetes.io/instance: {{ .Release.Name }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -79,6 +103,12 @@ spec:
       labels:
         {{- include "agent-platform.labels" . | nindent 8 }}
         app.kubernetes.io/name: agent-platform-runtime-worker
+      {{- if and .Values.metrics.enabled .Values.metrics.podAnnotations }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.metrics.port | quote }}
+        prometheus.io/path: /metrics
+      {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -93,7 +123,14 @@ spec:
         - name: runtime-worker
           image: {{ include "agent-platform.image" (dict "Values" .Values "Chart" .Chart "repository" .Values.image.runtimeWorker) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          {{- end }}
           env:
+            - name: METRICS_ADDRESS
+              value: {{ if .Values.metrics.enabled }}":{{ .Values.metrics.port }}"{{ else }}""{{ end }}
             # No Docker socket: Sessions are Pods, created through the cluster
             # API with the worker's own service account.
             - name: RUNTIME_PROVIDER

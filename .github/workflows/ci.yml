@@ -114,6 +114,14 @@ jobs:
             --set oidc.enabled=true --set oidc.issuer=https://idp.example.com \
             --set oidc.clientId=id --set oidc.clientSecret=secret \
             --set web.ingress.enabled=true > /dev/null
+      # Turning metrics off removes a Service, two container ports, and a set of
+      # annotations, so it is a distinct render rather than a flag flip.
+      - name: Render with metrics disabled
+        run: |
+          helm template agent-platform deploy/helm/agent-platform \
+            --set secrets.secretEncryptionKey=render --set secrets.workerToken=render \
+            --set postgresql.password=render --set objectStore.secretKey=render \
+            --set metrics.enabled=false > /dev/null
       # The chart must refuse rather than silently generate a key that a later
       # upgrade would rotate, making every stored secret unreadable.
       - name: Refuses to render without secrets

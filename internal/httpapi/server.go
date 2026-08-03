@@ -20,6 +20,7 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/broker"
 	"github.com/bjo4/multiplayer-agents/internal/config"
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/metrics"
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
 	"github.com/bjo4/multiplayer-agents/internal/oidc"
 	"github.com/bjo4/multiplayer-agents/internal/secretbox"
@@ -33,18 +34,23 @@ type contextKey string
 const userContextKey contextKey = "user"
 
 type Server struct {
-	store   store.Store
-	broker  broker.Broker
-	config  config.Config
-	log     *slog.Logger
-	mux     *http.ServeMux
+	store    store.Store
+	broker   broker.Broker
+	config   config.Config
+	log      *slog.Logger
+	mux      *http.ServeMux
 	objects  objectstore.Store
-	secrets *secretbox.Box
+	secrets  *secretbox.Box
+	registry *metrics.Registry
+	metrics  *serverMetrics
 	// oidc is nil when single sign-on is not configured.
 	oidc *oidc.Provider
 }
 
-func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger) (*Server, error) {
+// New builds the API. The registry is owned by the caller so that the broker,
+// which is constructed first, reports into the same scrape; passing nil creates
+// a private one, which is what tests want.
+func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger, registry *metrics.Registry) (*Server, error) {
 	var secrets *secretbox.Box
 	var err error
 	if cfg.SecretKey == "" {
@@ -56,9 +62,14 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 	if err != nil {
 		return nil, err
 	}
+	if registry == nil {
+		registry = metrics.NewRegistry()
+		metrics.AddGoRuntimeCollector(registry)
+	}
 	server := &Server{
 		store: st, broker: eventBroker, objects: objects, secrets: secrets,
 		config: cfg, log: logger, mux: http.NewServeMux(),
+		registry: registry, metrics: newServerMetrics(registry),
 	}
 	oidcConfig := oidc.Config{
 		Issuer:         cfg.OIDC.Issuer,
@@ -83,8 +94,10 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 	return server, nil
 }
 
+// Handler builds the request chain. instrument sits outside recoverer so a
+// handler that panics is still counted, with the 500 the recoverer writes.
 func (s *Server) Handler() http.Handler {
-	return s.egressProxy(s.withHeaders(s.recoverer(s.mux)))
+	return s.egressProxy(s.withHeaders(s.instrument(s.recoverer(s.mux))))
 }
 
 func (s *Server) routes() {
@@ -723,6 +736,9 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, statusForError(err), "session_failed", err.Error())
 		return
 	}
+	// Counted with the transitions so that queued, running, and terminal counts
+	// can be read as one series and compared against each other.
+	s.metrics.sessions.With(string(session.State)).Inc()
 	event.Sequence = 1
 	_ = s.broker.PublishEvent(r.Context(), event)
 	_ = s.store.RecordAudit(r.Context(), orgID, user.ID, "session.created", "session:"+session.ID, nil)
@@ -859,7 +875,7 @@ func (s *Server) sessionCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Type != "instruction" {
-		updated, err := s.store.TransitionSession(r.Context(), session.ID, input.ExpectedVersion, target, "")
+		updated, err := s.transitionSession(r.Context(), session.ID, input.ExpectedVersion, target, "")
 		if err != nil {
 			writeError(w, statusForError(err), "transition_failed", err.Error())
 			return
@@ -964,7 +980,7 @@ func (s *Server) resolveApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if session.State == domain.SessionWaitingApproval {
-		session, _ = s.store.TransitionSession(r.Context(), session.ID, session.Version, domain.SessionRunning, "")
+		session, _ = s.transitionSession(r.Context(), session.ID, session.Version, domain.SessionRunning, "")
 	}
 	payload, _ := json.Marshal(map[string]string{"approvalId": approval.ID, "decision": approval.Decision})
 	event, _ := s.appendEvent(r.Context(), session.ID, "approval.resolved",
@@ -1266,6 +1282,7 @@ func (s *Server) claimJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	s.metrics.jobs.With(jobKind(job.Recovered)).Inc()
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -1309,6 +1326,7 @@ func (s *Server) recoverJob(w http.ResponseWriter, r *http.Request) {
 	})
 	_, _ = s.appendEvent(r.Context(), job.Session.ID, "session.runtime.recovered",
 		domain.EventActor{Type: "runtime", ID: input.WorkerID}, payload, "")
+	s.metrics.jobs.With("recovered").Inc()
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -1375,7 +1393,7 @@ func (s *Server) runtimeState(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "worker_mismatch", "The session is assigned to another worker.")
 		return
 	}
-	updated, err := s.store.TransitionSession(r.Context(), current.ID, current.Version, input.State, input.WorkerID)
+	updated, err := s.transitionSession(r.Context(), current.ID, current.Version, input.State, input.WorkerID)
 	if err != nil {
 		writeError(w, statusForError(err), "transition_failed", err.Error())
 		return
@@ -1523,16 +1541,16 @@ func (s *Server) handleAgentEvent(ctx context.Context, sessionID string, message
 				Context: payload.Context,
 			})
 			if session.State == domain.SessionRunning {
-				_, _ = s.store.TransitionSession(ctx, sessionID, session.Version, domain.SessionWaitingApproval, "")
+				_, _ = s.transitionSession(ctx, sessionID, session.Version, domain.SessionWaitingApproval, "")
 			}
 		}
 	case "session.completed":
 		if !session.State.Terminal() {
-			_, _ = s.store.TransitionSession(ctx, sessionID, session.Version, domain.SessionSucceeded, "")
+			_, _ = s.transitionSession(ctx, sessionID, session.Version, domain.SessionSucceeded, "")
 		}
 	case "session.failed":
 		if !session.State.Terminal() {
-			_, _ = s.store.TransitionSession(ctx, sessionID, session.Version, domain.SessionFailed, "")
+			_, _ = s.transitionSession(ctx, sessionID, session.Version, domain.SessionFailed, "")
 		}
 	case "artifact.created":
 		var artifact domain.Artifact
