@@ -14,6 +14,12 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
+    {{- if .Values.metrics.enabled }}
+    - port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+    {{- end }}
   selector:
     app.kubernetes.io/name: agent-platform-control-plane
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -40,9 +46,16 @@ spec:
         # Plane Pods by this exact label. Renaming it silently cuts Agent Pods
         # off from the platform on a CNI that enforces policy.
         app.kubernetes.io/name: agent-platform-control-plane
-      {{- with .Values.controlPlane.podAnnotations }}
+      {{- if or .Values.controlPlane.podAnnotations (and .Values.metrics.enabled .Values.metrics.podAnnotations) }}
       annotations:
+        {{- if and .Values.metrics.enabled .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.metrics.port | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.controlPlane.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
@@ -88,9 +101,17 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           env:
             - name: ADDRESS
               value: ":8080"
+            # Empty closes the endpoint; the listener is never bound to the API
+            # port, so metrics cannot leak onto the tenant-facing address.
+            - name: METRICS_ADDRESS
+              value: {{ if .Values.metrics.enabled }}":{{ .Values.metrics.port }}"{{ else }}""{{ end }}
             {{- if .Values.postgresql.bundled }}
             - name: POSTGRES_PASSWORD
               valueFrom:

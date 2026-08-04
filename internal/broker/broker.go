@@ -37,7 +37,12 @@ type Memory struct {
 	nextID   int
 	events   map[string]map[int]chan<- domain.Event
 	commands map[string]map[int]chan<- domain.SessionCommand
+	metrics  *Metrics
 }
+
+// SetMetrics attaches instrumentation. It is called once at construction,
+// before any publisher or subscriber exists, so it does not take the lock.
+func (m *Memory) SetMetrics(recorder *Metrics) { m.metrics = recorder }
 
 func NewMemory() *Memory {
 	return &Memory{
@@ -54,9 +59,14 @@ func (m *Memory) PublishEvent(_ context.Context, event domain.Event) error {
 	for _, target := range m.events[event.SessionID] {
 		select {
 		case target <- event:
+			m.metrics.delivered(kindEvent, true)
 		default:
+			// A full channel means a console fell behind and will miss this
+			// event. It has always been dropped silently; now it is counted.
+			m.metrics.delivered(kindEvent, false)
 		}
 	}
+	m.metrics.published(kindEvent, nil)
 	return nil
 }
 
@@ -69,9 +79,11 @@ func (m *Memory) SubscribeEvents(sessionID string, ch chan<- domain.Event) (Subs
 		m.events[sessionID] = map[int]chan<- domain.Event{}
 	}
 	m.events[sessionID][id] = ch
+	m.metrics.subscribed(kindEvent)
 	return &memorySubscription{fn: func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		m.metrics.unsubscribed(kindEvent)
 		delete(m.events[sessionID], id)
 		// Drop the session's bucket once it is empty. Leaving it behind would
 		// grow the map by one entry per Session for the process's lifetime.
@@ -87,9 +99,12 @@ func (m *Memory) PublishCommand(_ context.Context, command domain.SessionCommand
 	for _, target := range m.commands[command.SessionID] {
 		select {
 		case target <- command:
+			m.metrics.delivered(kindCommand, true)
 		default:
+			m.metrics.delivered(kindCommand, false)
 		}
 	}
+	m.metrics.published(kindCommand, nil)
 	return nil
 }
 
@@ -102,9 +117,11 @@ func (m *Memory) SubscribeCommands(sessionID string, ch chan<- domain.SessionCom
 		m.commands[sessionID] = map[int]chan<- domain.SessionCommand{}
 	}
 	m.commands[sessionID][id] = ch
+	m.metrics.subscribed(kindCommand)
 	return &memorySubscription{fn: func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		m.metrics.unsubscribed(kindCommand)
 		delete(m.commands[sessionID], id)
 		if len(m.commands[sessionID]) == 0 {
 			delete(m.commands, sessionID)
@@ -113,7 +130,25 @@ func (m *Memory) SubscribeCommands(sessionID string, ch chan<- domain.SessionCom
 }
 
 type NATS struct {
-	conn *nats.Conn
+	conn    *nats.Conn
+	metrics *Metrics
+}
+
+// SetMetrics attaches instrumentation. As with Memory, it is called once at
+// construction, before the first publish or subscription.
+func (b *NATS) SetMetrics(recorder *Metrics) { b.metrics = recorder }
+
+// instrumentedSubscription keeps the active-subscription gauge honest when the
+// caller unsubscribes, without the broker having to track subscriptions itself.
+type instrumentedSubscription struct {
+	Subscription
+	once sync.Once
+	done func()
+}
+
+func (s *instrumentedSubscription) Unsubscribe() error {
+	s.once.Do(s.done)
+	return s.Subscription.Unsubscribe()
 }
 
 func NewNATS(url string) (*NATS, error) {
@@ -132,39 +167,74 @@ func commandSubject(sessionID string) string { return "session." + sessionID + "
 func (b *NATS) PublishEvent(_ context.Context, event domain.Event) error {
 	data, err := json.Marshal(event)
 	if err != nil {
+		b.metrics.published(kindEvent, err)
 		return err
 	}
-	return b.conn.Publish(eventSubject(event.SessionID), data)
+	err = b.conn.Publish(eventSubject(event.SessionID), data)
+	b.metrics.published(kindEvent, err)
+	return err
 }
 
 func (b *NATS) SubscribeEvents(sessionID string, ch chan<- domain.Event) (Subscription, error) {
-	return b.conn.Subscribe(eventSubject(sessionID), func(message *nats.Msg) {
+	subscription, err := b.conn.Subscribe(eventSubject(sessionID), func(message *nats.Msg) {
 		var event domain.Event
-		if json.Unmarshal(message.Data, &event) == nil {
-			select {
-			case ch <- event:
-			default:
-			}
+		if json.Unmarshal(message.Data, &event) != nil {
+			b.metrics.decodeFailed(kindEvent)
+			return
+		}
+		select {
+		case ch <- event:
+			b.metrics.delivered(kindEvent, true)
+		default:
+			b.metrics.delivered(kindEvent, false)
 		}
 	})
+	if err != nil {
+		return nil, err
+	}
+	return b.instrument(subscription, kindEvent), nil
 }
 
 func (b *NATS) PublishCommand(_ context.Context, command domain.SessionCommand) error {
 	data, err := json.Marshal(command)
 	if err != nil {
+		b.metrics.published(kindCommand, err)
 		return err
 	}
-	return b.conn.Publish(commandSubject(command.SessionID), data)
+	err = b.conn.Publish(commandSubject(command.SessionID), data)
+	b.metrics.published(kindCommand, err)
+	return err
 }
 
 func (b *NATS) SubscribeCommands(sessionID string, ch chan<- domain.SessionCommand) (Subscription, error) {
-	return b.conn.Subscribe(commandSubject(sessionID), func(message *nats.Msg) {
+	subscription, err := b.conn.Subscribe(commandSubject(sessionID), func(message *nats.Msg) {
 		var command domain.SessionCommand
-		if json.Unmarshal(message.Data, &command) == nil {
-			select {
-			case ch <- command:
-			default:
-			}
+		if json.Unmarshal(message.Data, &command) != nil {
+			b.metrics.decodeFailed(kindCommand)
+			return
+		}
+		select {
+		case ch <- command:
+			b.metrics.delivered(kindCommand, true)
+		default:
+			b.metrics.delivered(kindCommand, false)
 		}
 	})
+	if err != nil {
+		return nil, err
+	}
+	return b.instrument(subscription, kindCommand), nil
+}
+
+// instrument counts the subscription and arranges for it to be discounted on
+// unsubscribe. Without metrics attached the subscription is returned untouched.
+func (b *NATS) instrument(subscription Subscription, kind string) Subscription {
+	if b.metrics == nil {
+		return subscription
+	}
+	b.metrics.subscribed(kind)
+	return &instrumentedSubscription{
+		Subscription: subscription,
+		done:         func() { b.metrics.unsubscribed(kind) },
+	}
 }

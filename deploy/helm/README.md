@@ -67,6 +67,22 @@ enforces policy — a case `make e2e-policy` covers directly. See
 [Kubernetes](../../docs/kubernetes.md) for what that policy does and does not
 guarantee.
 
+## Metrics
+
+`metrics.enabled` is on by default. Both binaries serve `/metrics` on
+`metrics.port` (9090), on a listener separate from the API — the API is
+reachable by tenants and the registry is not something to hand them. The
+Control Plane Service gains a `metrics` port, and the Worker gets a headless
+Service so a scraper has a stable target for a Pod that otherwise takes no
+inbound traffic. `metrics.podAnnotations` adds `prometheus.io/scrape`
+annotations for setups that discover targets that way.
+
+`metrics.enabled=false` removes the ports, the Service, and the annotations,
+and passes an empty `METRICS_ADDRESS`, which closes the listener entirely.
+
+The endpoint is unauthenticated. Do not route it through `web.ingress`. See
+[Metrics](../../docs/observability.md) for what is exposed.
+
 ## Ingress
 
 `web.service` is a ClusterIP by default. Set `web.ingress.enabled=true`, or

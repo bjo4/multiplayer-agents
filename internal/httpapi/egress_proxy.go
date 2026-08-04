@@ -92,6 +92,7 @@ func (s *Server) egressProxy(next http.Handler) http.Handler {
 		}
 		sessionID, token, ok := proxyCredentials(r.Header.Get("Proxy-Authorization"))
 		if !ok || s.store.ValidateAgentToken(r.Context(), sessionID, token) != nil {
+			s.metrics.egress.With("unauthenticated", r.Method).Inc()
 			w.Header().Set("Proxy-Authenticate", `Basic realm="agent-platform-egress"`)
 			writeError(w, http.StatusProxyAuthRequired, "proxy_auth_required", "Valid Session proxy credentials are required.")
 			return
@@ -111,10 +112,15 @@ func (s *Server) egressProxy(next http.Handler) http.Handler {
 			target = r.Host
 		}
 		if !egressAllowed(agent.Manifest.Network.EgressAllow, target) {
+			// The destination is deliberately not a label: an Agent chooses it,
+			// so it is exactly the kind of value that would grow without bound.
+			// The denial event carries it for anyone who needs the detail.
+			s.metrics.egress.With("denied", r.Method).Inc()
 			s.recordEgressEvent(r.Context(), session.ID, "network.egress.denied", r.Method, target, http.StatusForbidden)
 			writeError(w, http.StatusForbidden, "egress_denied", "The destination is not allowed by the Agent Manifest.")
 			return
 		}
+		s.metrics.egress.With("allowed", r.Method).Inc()
 		if r.Method == http.MethodConnect {
 			s.proxyConnect(w, r, session, target)
 			return

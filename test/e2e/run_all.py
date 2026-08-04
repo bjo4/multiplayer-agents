@@ -30,6 +30,8 @@ FLOWS = [
     "oidc_flow",
     "management_flow",
     "runtime_policy_flow",
+    # After the flows above, so the counters it reads have something in them.
+    "metrics_flow",
     "durable_command_flow",
     "recovery_flow",
 ]

@@ -13,6 +13,7 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/broker"
 	"github.com/bjo4/multiplayer-agents/internal/config"
 	"github.com/bjo4/multiplayer-agents/internal/httpapi"
+	"github.com/bjo4/multiplayer-agents/internal/metrics"
 	"github.com/bjo4/multiplayer-agents/internal/migrate"
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
 	"github.com/bjo4/multiplayer-agents/internal/store"
@@ -44,16 +45,25 @@ func main() {
 	}
 	defer st.Close()
 
+	// One registry for the whole process: the broker is built before the API but
+	// must appear in the same scrape.
+	registry := metrics.NewRegistry()
+	metrics.AddGoRuntimeCollector(registry)
+	brokerMetrics := broker.NewMetrics(registry)
+
 	var eventBroker broker.Broker
 	if cfg.NATSURL == "" {
 		logger.Warn("NATS_URL is unset; using in-process event broker")
-		eventBroker = broker.NewMemory()
+		memoryBroker := broker.NewMemory()
+		memoryBroker.SetMetrics(brokerMetrics)
+		eventBroker = memoryBroker
 	} else {
 		natsBroker, err := broker.NewNATS(cfg.NATSURL)
 		if err != nil {
 			logger.Error("initialize nats", "error", err)
 			os.Exit(1)
 		}
+		natsBroker.SetMetrics(brokerMetrics)
 		eventBroker = natsBroker
 	}
 	defer eventBroker.Close()
@@ -76,11 +86,12 @@ func main() {
 		objects = minioStore
 	}
 
-	api, err := httpapi.New(st, eventBroker, objects, cfg, logger)
+	api, err := httpapi.New(st, eventBroker, objects, cfg, logger, registry)
 	if err != nil {
 		logger.Error("initialize API", "error", err)
 		os.Exit(1)
 	}
+	metricsServer := metrics.Serve(cfg.MetricsAddress, registry, logger)
 	server := &http.Server{
 		Addr: cfg.Address, Handler: api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 75 * time.Second,
@@ -98,4 +109,5 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
+	metrics.Shutdown(shutdownCtx, metricsServer)
 }

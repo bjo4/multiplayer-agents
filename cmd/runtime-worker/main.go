@@ -12,9 +12,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/metrics"
 	"github.com/bjo4/multiplayer-agents/internal/worker"
+	"github.com/google/uuid"
 )
 
 type settings struct {
@@ -23,6 +24,7 @@ type settings struct {
 	WorkerToken     string
 	WorkerID        string
 	RunnerID        string
+	MetricsAddress  string
 	RuntimeNetwork  string
 	DockerBinary    string
 	Provider        string
@@ -45,6 +47,7 @@ func loadSettings() settings {
 		WorkerToken:     env("WORKER_TOKEN", "development-worker-token"),
 		WorkerID:        env("WORKER_ID", "worker-"+uuid.NewString()),
 		RunnerID:        env("RUNNER_ID", "local-docker"),
+		MetricsAddress:  envOptional("METRICS_ADDRESS", ":9090"),
 		RuntimeNetwork:  env("RUNTIME_NETWORK", "agent-platform-runtime"),
 		DockerBinary:    env("DOCKER_BINARY", "docker"),
 		Provider:        strings.ToLower(env("RUNTIME_PROVIDER", "docker")),
@@ -55,10 +58,10 @@ func loadSettings() settings {
 			Namespace:          os.Getenv("RUNTIME_NAMESPACE"),
 			InsecureSkipVerify: envBoolean("KUBERNETES_INSECURE_SKIP_VERIFY", false),
 		},
-		PollInterval:    2 * time.Second,
-		HeartbeatEvery:  5 * time.Second,
-		LeaseSeconds:    20,
-		MaxConcurrent:   concurrent,
+		PollInterval:   2 * time.Second,
+		HeartbeatEvery: 5 * time.Second,
+		LeaseSeconds:   20,
+		MaxConcurrent:  concurrent,
 		// MCP servers are not described by an Agent Manifest, so the runner
 		// applies its own ceiling to their containers.
 		StdioLimits: worker.StdioLimits{
@@ -91,6 +94,17 @@ func envBoolean(key string, fallback bool) bool {
 	return value
 }
 
+// envOptional tells an unset variable apart from one deliberately set empty,
+// which is how the metrics endpoint is turned off. env cannot: it reads both as
+// absent and hands back the fallback, so METRICS_ADDRESS="" would still open a
+// port that the deployment asked to close.
+func envOptional(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
+		return value
+	}
+	return fallback
+}
+
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
@@ -107,13 +121,23 @@ func main() {
 		log.Error("initialize runtime provider", "provider", cfg.Provider, "error", err)
 		os.Exit(1)
 	}
+	registry := metrics.NewRegistry()
+	metrics.AddGoRuntimeCollector(registry)
+	recorder := worker.NewMetrics(registry, cfg.RunnerID)
+	metricsServer := metrics.Serve(cfg.MetricsAddress, registry, log)
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	defer func() {
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		metrics.Shutdown(shutdownCtx, metricsServer)
+	}()
 	semaphore := make(chan struct{}, cfg.MaxConcurrent)
 	log.Info("runtime worker started", "workerId", cfg.WorkerID, "runnerId", cfg.RunnerID,
 		"provider", cfg.Provider, "maxConcurrent", cfg.MaxConcurrent)
 	go heartbeat(ctx, log, client, cfg)
-	go mcpToolLoop(ctx, log, client, runtime, cfg)
+	go mcpToolLoop(ctx, log, client, runtime, cfg, recorder)
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,21 +153,26 @@ func main() {
 			job, err = client.Claim(ctx, cfg.WorkerID, cfg.RunnerID, cfg.LeaseSeconds)
 		}
 		if errors.Is(err, worker.ErrNoJob) {
+			recorder.Claimed("empty")
 			time.Sleep(cfg.PollInterval)
 			continue
 		}
 		if err != nil {
+			// A Worker that cannot reach the Control Plane looks identical to an
+			// idle one in the logs, so the two poll outcomes are counted apart.
+			recorder.Claimed("error")
 			log.Warn("claim runtime job", "error", err)
 			time.Sleep(cfg.PollInterval)
 			continue
 		}
+		recorder.Claimed("claimed")
 		semaphore <- struct{}{}
 		go func() {
 			defer func() { <-semaphore }()
 			if job.Recovered {
-				recoverJob(ctx, log, client, runtime, cfg, job)
+				recoverJob(ctx, log, client, runtime, cfg, job, recorder)
 			} else {
-				runJob(ctx, log, client, runtime, cfg, job)
+				runJob(ctx, log, client, runtime, cfg, job, recorder)
 			}
 		}()
 	}
@@ -198,7 +227,7 @@ func heartbeat(ctx context.Context, log *slog.Logger, client *worker.Client, cfg
 // for Sessions this Worker owns. The Control Plane holds every decrypted tenant
 // secret, so it delegates process execution here rather than spawning an
 // administrator-supplied command itself.
-func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings) {
+func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, recorder *worker.Metrics) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -216,7 +245,9 @@ func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, r
 		}
 		go func() {
 			entry := log.With("sessionId", call.SessionID, "mcpServerId", call.ServerID, "execId", call.ID)
+			started := time.Now()
 			response, runErr := runtime.RunStdioTool(ctx, call, cfg.StdioLimits)
+			recorder.StdioCall(time.Since(started), runErr)
 			if runErr != nil {
 				entry.Warn("stdio mcp tool call failed", "error", runErr)
 			} else {
@@ -233,14 +264,18 @@ func mcpToolLoop(ctx context.Context, log *slog.Logger, client *worker.Client, r
 	}
 }
 
-func runJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob) {
+func runJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob, recorder *worker.Metrics) {
 	sessionID := job.Session.ID
 	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	log = log.With("sessionId", sessionID, "agent", job.Agent.Name)
+	// Measured across prepare and launch together, because that whole span is
+	// what a user waits through before an Agent does anything.
+	started := time.Now()
 	containerID, err := runtime.Start(ctx, job)
 	if err != nil {
+		recorder.SessionStarted(time.Since(started), err)
 		log.Error("start agent container", "error", err)
 		_, _ = client.State(parent, sessionID, cfg.WorkerID, domain.SessionFailed, err.Error())
 		runtime.Cleanup(context.Background(), sessionID)
@@ -248,21 +283,24 @@ func runJob(parent context.Context, log *slog.Logger, client *worker.Client, run
 	}
 	log.Info("agent container prepared", "containerId", containerID)
 	if _, err := client.State(ctx, sessionID, cfg.WorkerID, domain.SessionRunning, "Agent container prepared."); err != nil {
+		recorder.SessionStarted(time.Since(started), err)
 		log.Error("mark session running", "error", err)
 		runtime.Cleanup(context.Background(), sessionID)
 		return
 	}
 	if err := runtime.Launch(ctx, sessionID); err != nil {
+		recorder.SessionStarted(time.Since(started), err)
 		log.Error("launch agent container", "error", err)
 		_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, domain.SessionFailed, err.Error())
 		runtime.Cleanup(context.Background(), sessionID)
 		return
 	}
+	recorder.SessionStarted(time.Since(started), nil)
 	log.Info("agent container started", "containerId", containerID)
-	monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
+	monitorJob(parent, ctx, log, client, runtime, cfg, job, false, recorder)
 }
 
-func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob) {
+func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob, recorder *worker.Metrics) {
 	sessionID := job.Session.ID
 	timeout := time.Duration(job.Agent.Manifest.Runtime.TimeoutSecs) * time.Second
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -270,6 +308,7 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 	log = log.With("sessionId", sessionID, "agent", job.Agent.Name)
 	state, err := runtime.Inspect(ctx, sessionID)
 	if errors.Is(err, worker.ErrContainerNotFound) {
+		recorder.Recovered("missing")
 		log.Warn("recovered session has no container; requeueing")
 		if _, requeueErr := client.Requeue(ctx, sessionID, cfg.WorkerID, "Runtime container was missing after worker recovery."); requeueErr != nil {
 			log.Error("requeue recovered session", "error", requeueErr)
@@ -277,9 +316,13 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 		return
 	}
 	if err != nil {
+		recorder.Recovered("error")
 		log.Error("inspect recovered container", "error", err)
 		return
 	}
+	// The container state found on adoption is the whole story of what a Worker
+	// restart cost, so it is recorded as the recovery outcome.
+	recorder.Recovered(state.Status)
 	log.Info("recovered agent container", "containerState", state.Status)
 	switch state.Status {
 	case "created":
@@ -298,11 +341,11 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 			log.Error("launch recovered container", "error", err)
 			return
 		}
-		monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, false, recorder)
 	case "running":
-		monitorJob(parent, ctx, log, client, runtime, cfg, job, false)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, false, recorder)
 	case "paused":
-		monitorJob(parent, ctx, log, client, runtime, cfg, job, true)
+		monitorJob(parent, ctx, log, client, runtime, cfg, job, true, recorder)
 	case "exited", "dead":
 		current, getErr := client.Session(ctx, sessionID)
 		if getErr != nil || current.State.Terminal() {
@@ -325,8 +368,13 @@ func recoverJob(parent context.Context, log *slog.Logger, client *worker.Client,
 // the Manifest runtime timeout and is derived from parent, which is cancelled
 // when the Worker itself is asked to shut down. The two cancellations mean
 // opposite things, so they must be told apart before touching the container.
-func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob, paused bool) {
+func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Client, runtime worker.Runtime, cfg settings, job domain.RuntimeJob, paused bool, recorder *worker.Metrics) {
 	sessionID := job.Session.ID
+	// The gauge counts what this Worker would drop if it died, so supervision is
+	// bracketed around every way out of the loop below rather than the happy one.
+	outcome := "unknown"
+	recorder.SessionSupervised()
+	defer func() { recorder.SessionReleased(outcome) }()
 	exit := make(chan struct {
 		code int
 		err  error
@@ -348,14 +396,17 @@ func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Cl
 				// Leave the container running and the Session non-terminal so a
 				// replacement Worker on the same Runner adopts it once the lease
 				// expires. Stopping it here would defeat runtime recovery.
+				outcome = "handed-back"
 				log.Info("worker shutting down; leaving container for runtime recovery")
 				return
 			}
 			current, err := client.Session(context.Background(), sessionID)
 			if err == nil && current.WorkerID != cfg.WorkerID {
+				outcome = "ownership-lost"
 				log.Info("runtime ownership lost; leaving container to replacement worker")
 				return
 			}
+			outcome = "timeout"
 			_ = runtime.Stop(context.Background(), sessionID, 3)
 			if err == nil && !current.State.Terminal() {
 				_, _ = client.State(context.Background(), sessionID, cfg.WorkerID, domain.SessionFailed, "Runtime timeout exceeded.")
@@ -365,8 +416,13 @@ func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Cl
 		case result := <-exit:
 			current, getErr := client.Session(context.Background(), sessionID)
 			if getErr == nil && current.WorkerID != cfg.WorkerID {
+				outcome = "ownership-lost"
 				log.Info("runtime ownership lost; replacement worker will reconcile exit")
 				return
+			}
+			outcome = "succeeded"
+			if result.err != nil || result.code != 0 {
+				outcome = "failed"
 			}
 			if getErr == nil && !current.State.Terminal() {
 				state := domain.SessionSucceeded
@@ -385,6 +441,7 @@ func monitorJob(parent, ctx context.Context, log *slog.Logger, client *worker.Cl
 				continue
 			}
 			if current.WorkerID != cfg.WorkerID {
+				outcome = "ownership-lost"
 				log.Info("runtime ownership lost; stopping local supervision")
 				return
 			}

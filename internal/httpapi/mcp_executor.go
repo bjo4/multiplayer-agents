@@ -98,8 +98,11 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.appendEvent(r.Context(), session.ID, "approval.requested",
 				domain.EventActor{Type: "system"}, payload, "")
 			if session.State == domain.SessionRunning {
-				_, _ = s.store.TransitionSession(r.Context(), session.ID, session.Version, domain.SessionWaitingApproval, "")
+				_, _ = s.transitionSession(r.Context(), session.ID, session.Version, domain.SessionWaitingApproval, "")
 			}
+			// Counted alongside executions: an Agent blocked on a human is a
+			// different failure to explain than one blocked on a broken server.
+			s.metrics.mcpCalls.With(server.Transport, "approval_required").Inc()
 			writeJSON(w, http.StatusPreconditionRequired, map[string]any{
 				"approvalRequired": true, "approvalId": approvalID,
 			})
@@ -134,6 +137,7 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.appendEvent(r.Context(), session.ID, "mcp.tool.started",
 		domain.EventActor{Type: "system"}, started, "")
 
+	dispatched := time.Now()
 	var rpcResponse map[string]any
 	var callErr error
 	switch server.Transport {
@@ -144,16 +148,22 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 	default:
 		rpcResponse, callErr = callMCPOverHTTP(r.Context(), server, credential, callPayload)
 	}
+	s.metrics.mcpTime.With(server.Transport).Observe(time.Since(dispatched).Seconds())
 	if callErr != nil {
+		s.metrics.mcpCalls.With(server.Transport, "error").Inc()
 		s.recordMCPFailure(r, session.ID, serverID, toolName, callErr.Error())
 		writeError(w, http.StatusBadGateway, "mcp_server_error", callErr.Error())
 		return
 	}
 	if rpcError, exists := rpcResponse["error"]; exists {
+		// The transport worked and the tool refused. Separating the two is what
+		// tells a broken MCP server apart from an Agent calling it wrongly.
+		s.metrics.mcpCalls.With(server.Transport, "tool_error").Inc()
 		s.recordMCPFailure(r, session.ID, serverID, toolName, fmt.Sprint(rpcError))
 		writeJSON(w, http.StatusBadGateway, rpcResponse)
 		return
 	}
+	s.metrics.mcpCalls.With(server.Transport, "ok").Inc()
 	completed, _ := json.Marshal(map[string]any{
 		"serverId": serverID, "serverName": server.Name, "toolName": toolName,
 		"requestId": requestID,

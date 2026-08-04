@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/bjo4/multiplayer-agents/internal/domain"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/google/uuid"
 )
 
 func (s *Server) requireOrgAdmin(w http.ResponseWriter, r *http.Request, organizationID string) bool {
@@ -480,24 +480,83 @@ func (s *Server) agentModelCompletion(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	response, err := (&http.Client{Timeout: 10 * time.Minute}).Do(upstream)
 	if err != nil {
+		s.metrics.gateway.With("unreachable").Inc()
+		s.metrics.gatewayTime.With().Observe(time.Since(started).Seconds())
 		writeError(w, http.StatusBadGateway, "provider_error", "The model provider request failed.")
 		_, _ = s.appendEvent(r.Context(), session.ID, "model.failed", domain.EventActor{Type: "system"},
 			json.RawMessage(fmt.Sprintf(`{"binding":%q,"message":"provider request failed"}`, bindingName)), "")
 		return
 	}
 	defer response.Body.Close()
-	if contentType := response.Header.Get("Content-Type"); contentType != "" {
+	contentType := response.Header.Get("Content-Type")
+	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("X-Agent-Platform-Model", model)
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	// A streamed completion is forwarded untouched: buffering it to read a usage
+	// block would hold back the first token, which is the whole point of asking
+	// for a stream. Its tokens therefore go uncounted, and the result label says
+	// so rather than leaving the counter quietly short.
+	result := "ok"
+	switch {
+	case response.StatusCode >= 400:
+		result = "provider_error"
+	case strings.Contains(contentType, "text/event-stream"):
+		result = "streamed"
+	}
+	if result == "ok" {
+		body, rest := bufferForUsage(response.Body)
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, io.MultiReader(bytes.NewReader(body), rest))
+		s.recordTokenUsage(body)
+	} else {
+		w.WriteHeader(response.StatusCode)
+		_, _ = io.Copy(w, response.Body)
+	}
+	s.metrics.gateway.With(result).Inc()
+	s.metrics.gatewayTime.With().Observe(time.Since(started).Seconds())
 	payload, _ := json.Marshal(map[string]any{
 		"binding": bindingName, "model": model, "providerId": provider.ID,
 		"statusCode": response.StatusCode, "latencyMs": time.Since(started).Milliseconds(),
 	})
 	_, _ = s.appendEvent(r.Context(), session.ID, "model.completed",
 		domain.EventActor{Type: "system"}, payload, "")
+}
+
+// maxUsageBytes caps what a completion response may cost in memory before it is
+// forwarded. A chat completion carrying a usage block is far smaller than this;
+// anything larger is copied straight through and simply goes uncounted.
+const maxUsageBytes = 1 << 20
+
+// bufferForUsage reads the head of a response so its usage block can be parsed,
+// and returns the remainder unread. The caller must forward both halves, in
+// order, or the Agent receives a truncated completion.
+func bufferForUsage(body io.Reader) ([]byte, io.Reader) {
+	head, err := io.ReadAll(io.LimitReader(body, maxUsageBytes))
+	if err != nil {
+		return head, body
+	}
+	return head, body
+}
+
+// recordTokenUsage reads the usage block an OpenAI-compatible provider returns.
+// A response without one is not an error: the field is optional, and the
+// counter simply does not move.
+func (s *Server) recordTokenUsage(body []byte) {
+	// A pointer so an absent usage block is told apart from one reporting zero.
+	// Adding zero would create the series and read as a completion that cost
+	// nothing, which is worse than not reporting it at all.
+	var payload struct {
+		Usage *struct {
+			PromptTokens     float64 `json:"prompt_tokens"`
+			CompletionTokens float64 `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if json.Unmarshal(body, &payload) != nil || payload.Usage == nil {
+		return
+	}
+	s.metrics.tokens.With("prompt").Add(payload.Usage.PromptTokens)
+	s.metrics.tokens.With("completion").Add(payload.Usage.CompletionTokens)
 }
 
 func zeroBytes(value []byte) {

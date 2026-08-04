@@ -71,6 +71,11 @@ services:
       OBJECT_STORE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-local-development-only}
       OBJECT_STORE_BUCKET: agent-platform
       OBJECT_STORE_SECURE: "false"
+      METRICS_ADDRESS: :9090
+    # Published so metrics can be scraped locally. The endpoint is on its own
+    # port, never on the API port, so publishing one does not expose the other.
+    ports:
+      - "${METRICS_PORT:-9090}:9090"
     depends_on:
       postgres:
         condition: service_healthy
@@ -142,7 +147,11 @@ services:
       WORKER_TOKEN: ${WORKER_TOKEN:-development-worker-token}
       RUNNER_ID: ${RUNNER_ID:-local-docker}
       RUNTIME_NETWORK: agent-platform-runtime
+      METRICS_ADDRESS: :9090
       MAX_CONCURRENT_SESSIONS: ${MAX_CONCURRENT_SESSIONS:-4}
+    # The Worker serves nothing else; this is only so it can be scraped.
+    ports:
+      - "${WORKER_METRICS_PORT:-9091}:9090"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:

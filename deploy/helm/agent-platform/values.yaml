@@ -31,6 +31,16 @@ secrets:
   secretEncryptionKey: ""
   workerToken: ""
 
+# Prometheus metrics. Both binaries serve /metrics on their own port, never on
+# the API port, so the registry is not reachable at the address tenants use.
+# Disabling this closes the endpoint entirely.
+metrics:
+  enabled: true
+  port: 9090
+  # prometheus.io/scrape annotations, for setups that discover targets from Pod
+  # annotations. Harmless where a ServiceMonitor is used instead.
+  podAnnotations: true
+
 controlPlane:
   # The Control Plane is stateless; see docs/high-availability.md before
   # raising this, since it requires shared PostgreSQL, NATS, and object store.
