@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 	"github.com/nats-io/nats.go"
 )
 
@@ -132,7 +133,11 @@ func (m *Memory) SubscribeCommands(sessionID string, ch chan<- domain.SessionCom
 type NATS struct {
 	conn    *nats.Conn
 	metrics *Metrics
+	tracer  *tracing.Tracer
 }
+
+// SetTracer attaches tracing. Like SetMetrics it is called once at construction.
+func (b *NATS) SetTracer(tracer *tracing.Tracer) { b.tracer = tracer }
 
 // SetMetrics attaches instrumentation. As with Memory, it is called once at
 // construction, before the first publish or subscription.
@@ -161,22 +166,53 @@ func NewNATS(url string) (*NATS, error) {
 
 func (b *NATS) Close() { b.conn.Close() }
 
+// tracedMessage carries the publisher's trace context in a NATS header rather than in
+// the payload, so a subscriber on another instance can join the trace without
+// the event and command contracts growing a field a tenant would then see.
+func tracedMessage(ctx context.Context, subject string, data []byte) *nats.Msg {
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if traceparent := tracing.Traceparent(ctx); traceparent != "" {
+		msg.Header = nats.Header{tracing.TraceparentHeader: []string{traceparent}}
+	}
+	return msg
+}
+
+// recordHop notes that a message crossed into this instance. The subscriber
+// side hands messages to a channel rather than a call stack, so there is no
+// span to nest under; a hop of its own is what makes the jump visible in the
+// trace, which on a multi-instance deployment is the thing worth seeing.
+func (b *NATS) recordHop(msg *nats.Msg, kind string) {
+	if b.tracer == nil || msg.Header == nil {
+		return
+	}
+	parent := tracing.ParseTraceparent(msg.Header.Get(tracing.TraceparentHeader))
+	if !parent.Valid() {
+		return
+	}
+	ctx := tracing.ContextWithRemoteSpanContext(context.Background(), parent)
+	_, span := b.tracer.Start(ctx, "broker.deliver", tracing.KindConsumer,
+		tracing.String("messaging.destination.name", msg.Subject),
+		tracing.String("messaging.operation.name", kind))
+	span.End()
+}
+
 func eventSubject(sessionID string) string   { return "session." + sessionID + ".events" }
 func commandSubject(sessionID string) string { return "session." + sessionID + ".commands" }
 
-func (b *NATS) PublishEvent(_ context.Context, event domain.Event) error {
+func (b *NATS) PublishEvent(ctx context.Context, event domain.Event) error {
 	data, err := json.Marshal(event)
 	if err != nil {
 		b.metrics.published(kindEvent, err)
 		return err
 	}
-	err = b.conn.Publish(eventSubject(event.SessionID), data)
+	err = b.conn.PublishMsg(tracedMessage(ctx, eventSubject(event.SessionID), data))
 	b.metrics.published(kindEvent, err)
 	return err
 }
 
 func (b *NATS) SubscribeEvents(sessionID string, ch chan<- domain.Event) (Subscription, error) {
 	subscription, err := b.conn.Subscribe(eventSubject(sessionID), func(message *nats.Msg) {
+		b.recordHop(message, kindEvent)
 		var event domain.Event
 		if json.Unmarshal(message.Data, &event) != nil {
 			b.metrics.decodeFailed(kindEvent)
@@ -195,19 +231,20 @@ func (b *NATS) SubscribeEvents(sessionID string, ch chan<- domain.Event) (Subscr
 	return b.instrument(subscription, kindEvent), nil
 }
 
-func (b *NATS) PublishCommand(_ context.Context, command domain.SessionCommand) error {
+func (b *NATS) PublishCommand(ctx context.Context, command domain.SessionCommand) error {
 	data, err := json.Marshal(command)
 	if err != nil {
 		b.metrics.published(kindCommand, err)
 		return err
 	}
-	err = b.conn.Publish(commandSubject(command.SessionID), data)
+	err = b.conn.PublishMsg(tracedMessage(ctx, commandSubject(command.SessionID), data))
 	b.metrics.published(kindCommand, err)
 	return err
 }
 
 func (b *NATS) SubscribeCommands(sessionID string, ch chan<- domain.SessionCommand) (Subscription, error) {
 	subscription, err := b.conn.Subscribe(commandSubject(sessionID), func(message *nats.Msg) {
+		b.recordHop(message, kindCommand)
 		var command domain.SessionCommand
 		if json.Unmarshal(message.Data, &command) != nil {
 			b.metrics.decodeFailed(kindCommand)

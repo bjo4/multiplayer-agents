@@ -31,7 +31,7 @@ func stdioServer(t *testing.T) (*Server, *store.Memory) {
 	}
 	server, err := New(memory, broker.NewMemory(), objects, config.Config{
 		MaxRequestBytes: 1 << 20,
-	}, slog.New(slog.DiscardHandler), nil)
+	}, slog.New(slog.DiscardHandler), nil, nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

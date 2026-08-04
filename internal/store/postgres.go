@@ -606,11 +606,13 @@ func (p *Postgres) CreateSession(ctx context.Context, session domain.Session, ev
 	_, err = tx.Exec(ctx, `
 		INSERT INTO sessions
 		(id, organization_id, workspace_id, agent_version_id, created_by, controller_user_id,
-		 state, version, input, parent_session_id, checkpoint_id, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,nullif($10,'')::uuid,nullif($11,'')::uuid,$12,$13)`,
+		 state, version, input, parent_session_id, checkpoint_id, created_at, updated_at,
+		 trace_context)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,nullif($10,'')::uuid,nullif($11,'')::uuid,$12,$13,$14)`,
 		session.ID, session.OrganizationID, session.WorkspaceID, session.AgentVersionID,
 		session.CreatedBy, session.ControllerUserID, session.State, session.Version, session.Input,
-		session.ParentSessionID, session.CheckpointID, session.CreatedAt, session.UpdatedAt)
+		session.ParentSessionID, session.CheckpointID, session.CreatedAt, session.UpdatedAt,
+		session.TraceContext)
 	if err != nil {
 		return mapPGError(err)
 	}
@@ -633,7 +635,8 @@ func scanSession(row pgx.Row) (domain.Session, error) {
 		&session.AgentVersionID, &session.CreatedBy, &session.ControllerUserID,
 		&session.State, &session.Version, &session.Input, &session.ParentSessionID,
 		&session.CheckpointID, &session.WorkerID, &session.RunnerID,
-		&session.LeaseExpiresAt, &session.CreatedAt, &session.UpdatedAt)
+		&session.LeaseExpiresAt, &session.CreatedAt, &session.UpdatedAt,
+		&session.TraceContext)
 	return session, mapPGError(err)
 }
 
@@ -641,7 +644,7 @@ const sessionColumns = `id, organization_id, workspace_id, agent_version_id, cre
 	controller_user_id, state, version, input,
 	coalesce(parent_session_id::text,''), coalesce(checkpoint_id::text,''),
 	coalesce(worker_id,''), coalesce(runner_id,''), runtime_lease_expires_at,
-	created_at, updated_at`
+	created_at, updated_at, trace_context`
 
 func (p *Postgres) Session(ctx context.Context, id string) (domain.Session, error) {
 	return scanSession(p.pool.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id = $1`, id))
@@ -685,14 +688,13 @@ func (p *Postgres) TransitionSession(ctx context.Context, id string, expectedVer
 	if err := domain.ValidateTransition(current.State, state); err != nil {
 		return domain.Session{}, err
 	}
-	err = tx.QueryRow(ctx, `
+	// Scanned through scanSession rather than a destination list written out
+	// again here: the two drifted the moment a column was added, and the error
+	// surfaced as a failed Session rather than as anything naming this query.
+	current, err = scanSession(tx.QueryRow(ctx, `
 		UPDATE sessions SET state=$2, version=version+1, updated_at=now(),
 			worker_id=coalesce(nullif($3,''),worker_id)
-		WHERE id=$1 RETURNING `+sessionColumns, id, state, workerID).
-		Scan(&current.ID, &current.OrganizationID, &current.WorkspaceID, &current.AgentVersionID,
-			&current.CreatedBy, &current.ControllerUserID, &current.State, &current.Version,
-			&current.Input, &current.ParentSessionID, &current.CheckpointID, &current.WorkerID,
-			&current.RunnerID, &current.LeaseExpiresAt, &current.CreatedAt, &current.UpdatedAt)
+		WHERE id=$1 RETURNING `+sessionColumns, id, state, workerID))
 	if err != nil {
 		return domain.Session{}, mapPGError(err)
 	}
@@ -797,7 +799,8 @@ func (p *Postgres) ClaimRuntimeJob(ctx context.Context, workerID, runnerID strin
 	if err := tx.Commit(ctx); err != nil {
 		return domain.RuntimeJob{}, err
 	}
-	return domain.RuntimeJob{Session: session, Agent: agent, AgentToken: token}, nil
+	return domain.RuntimeJob{Session: session, Agent: agent, AgentToken: token,
+		TraceContext: session.TraceContext}, nil
 }
 
 func (p *Postgres) RecoverRuntimeJob(ctx context.Context, workerID, runnerID string, leaseUntil time.Time) (domain.RuntimeJob, error) {
@@ -835,7 +838,8 @@ func (p *Postgres) RecoverRuntimeJob(ctx context.Context, workerID, runnerID str
 	if err := tx.Commit(ctx); err != nil {
 		return domain.RuntimeJob{}, err
 	}
-	return domain.RuntimeJob{Session: session, Agent: agent, Recovered: true}, nil
+	return domain.RuntimeJob{Session: session, Agent: agent, Recovered: true,
+		TraceContext: session.TraceContext}, nil
 }
 
 func (p *Postgres) RenewRuntimeLeases(ctx context.Context, workerID, runnerID string, leaseUntil time.Time) error {

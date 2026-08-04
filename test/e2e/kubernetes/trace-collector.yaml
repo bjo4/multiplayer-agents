@@ -1,0 +1,47 @@
+# The stub OTLP collector, deployed in-cluster so both workloads can export to
+# it by service name. Its source arrives through the same ConfigMap as the mock
+# Provider, so there is one copy of each fixture.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trace-collector
+spec:
+  ports:
+    - port: 4318
+      targetPort: 4318
+  selector:
+    app: e2e-trace-collector
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-trace-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: e2e-trace-collector
+  template:
+    metadata:
+      labels:
+        app: e2e-trace-collector
+    spec:
+      containers:
+        - name: collector
+          image: python:3.13-alpine
+          command: ["python", "/srv/trace_collector.py"]
+          workingDir: /srv
+          ports:
+            - containerPort: 4318
+          volumeMounts:
+            - name: src
+              mountPath: /srv
+          readinessProbe:
+            tcpSocket:
+              port: 4318
+            initialDelaySeconds: 2
+            periodSeconds: 3
+      volumes:
+        - name: src
+          configMap:
+            name: e2e-mock-provider

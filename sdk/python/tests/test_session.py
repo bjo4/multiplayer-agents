@@ -191,3 +191,60 @@ async def test_approval_wait_defers_unrelated_command_without_early_ack(monkeypa
 
     assert command.id == "instruction-1"
     assert {"kind": "command_ack", "commandId": "instruction-1"} in connection.sent
+
+
+TRACEPARENT = "00-0102030405060708090a0b0c0d0e0f10-aabbccddeeff0011-01"
+
+
+def test_traceparent_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://example.test/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "session")
+    monkeypatch.setenv("TRACEPARENT", TRACEPARENT)
+
+    session = Session.from_environment()
+
+    assert session.traceparent == TRACEPARENT
+    headers = session._headers()
+    assert headers["traceparent"] == TRACEPARENT
+    assert headers["Authorization"] == "Bearer token"
+
+
+def test_headers_omit_traceparent_when_tracing_is_off(monkeypatch):
+    monkeypatch.delenv("TRACEPARENT", raising=False)
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://example.test/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "session")
+
+    session = Session.from_environment()
+
+    assert session.traceparent is None
+    assert "traceparent" not in session._headers()
+
+
+def test_an_empty_traceparent_is_treated_as_absent(monkeypatch):
+    # The runtime always sets the variable; it is empty when the installation
+    # has no collector, and an empty header would be rejected as malformed.
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_URL", "ws://example.test/connect")
+    monkeypatch.setenv("AGENT_PLATFORM_AGENT_TOKEN", "token")
+    monkeypatch.setenv("AGENT_PLATFORM_SESSION_ID", "session")
+    monkeypatch.setenv("TRACEPARENT", "")
+
+    session = Session.from_environment()
+
+    assert session.traceparent is None
+    assert "traceparent" not in session._headers()
+
+
+def test_headers_keep_the_caller_supplied_ones(monkeypatch):
+    session = Session(
+        url="ws://example.test/connect",
+        token="token",
+        session_id="session",
+        traceparent=TRACEPARENT,
+    )
+
+    headers = session._headers(**{"Content-Type": "application/json"})
+
+    assert headers["Content-Type"] == "application/json"
+    assert headers["traceparent"] == TRACEPARENT

@@ -83,6 +83,13 @@ and passes an empty `METRICS_ADDRESS`, which closes the listener entirely.
 The endpoint is unauthenticated. Do not route it through `web.ingress`. See
 [Metrics](../../docs/observability.md) for what is exposed.
 
+## Tracing
+
+`tracing.otlpEndpoint` is empty by default, which disables tracing. Set it to an
+OTLP/HTTP collector — `http://tempo.observability:4318` — and both workloads
+export there, with `tracing.sampleRatio` as the head sampling probability. See
+[Metrics and tracing](../../docs/observability.md).
+
 ## Ingress
 
 `web.service` is a ClusterIP by default. Set `web.ingress.enabled=true`, or

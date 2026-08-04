@@ -34,6 +34,7 @@ class Session:
         checkpoint_path: str | None = None,
         checkpoint_format: str | None = None,
         checkpoint_id: str | None = None,
+        traceparent: str | None = None,
     ) -> None:
         self.url = url
         self.token = token
@@ -43,6 +44,11 @@ class Session:
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
         self.checkpoint_format = checkpoint_format
         self.checkpoint_id = checkpoint_id
+        # W3C trace context of the request that created this Session. Sent on
+        # every call back to the Control Plane so the Agent's work joins that
+        # trace rather than appearing as unrelated traffic. Absent when the
+        # installation has no trace collector configured.
+        self.traceparent = traceparent or None
         self._connection: ClientConnection | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
@@ -72,7 +78,15 @@ class Session:
             checkpoint_path=os.environ.get("AGENT_PLATFORM_CHECKPOINT_PATH"),
             checkpoint_format=os.environ.get("AGENT_PLATFORM_CHECKPOINT_FORMAT"),
             checkpoint_id=os.environ.get("AGENT_PLATFORM_CHECKPOINT_ID"),
+            traceparent=os.environ.get("TRACEPARENT"),
         )
+
+    def _headers(self, **extra: str) -> dict[str, str]:
+        """Headers common to every call back to the Control Plane."""
+        headers = {"Authorization": f"Bearer {self.token}", **extra}
+        if self.traceparent:
+            headers["traceparent"] = self.traceparent
+        return headers
 
     def restored_checkpoint(self) -> bytes | None:
         """Return restored checkpoint bytes when this Session was forked from one."""
@@ -130,7 +144,7 @@ class Session:
                 return
             connection = await connect(
                 self.url,
-                additional_headers={"Authorization": f"Bearer {self.token}"},
+                additional_headers=self._headers(),
                 max_size=1 << 20,
                 open_timeout=15,
             )
@@ -354,11 +368,9 @@ class Session:
             self._gateway_model_url(binding),
             data=json.dumps(payload, separators=(",", ":")).encode(),
             method="POST",
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=self._headers(
+                **{"Content-Type": "application/json", "Accept": "application/json"}
+            ),
         )
         with urlopen(request, timeout=600) as response:
             return json.loads(response.read())
@@ -399,11 +411,9 @@ class Session:
             self._mcp_url(server_ref, tool_name),
             data=json.dumps(payload, separators=(",", ":")).encode(),
             method="POST",
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=self._headers(
+                **{"Content-Type": "application/json", "Accept": "application/json"}
+            ),
         )
         try:
             with urlopen(request, timeout=90) as response:
@@ -455,7 +465,7 @@ class Session:
             self._upload_url(resource),
             data=content,
             method="POST",
-            headers={"Authorization": f"Bearer {self.token}", **headers},
+            headers=self._headers(**headers),
         )
         with urlopen(request, timeout=120) as response:
             return json.loads(response.read())

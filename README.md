@@ -103,7 +103,7 @@ See [Agent Protocol](docs/agent-protocol.md),
 [High availability](docs/high-availability.md),
 [Kubernetes](docs/kubernetes.md),
 [Helm chart](deploy/helm/README.md),
-[Metrics](docs/observability.md),
+[Metrics and tracing](docs/observability.md),
 [Threat Model](docs/threat-model.md), the
 [OpenAPI contract](api/openapi.yaml), and the
 [Manifest JSON Schema](schemas/agent-manifest.schema.json).
@@ -199,6 +199,7 @@ store; see [High availability](docs/high-availability.md). Agent Sessions run as
 Docker containers or Kubernetes Pods, with the same controls on both; see
 [Kubernetes](docs/kubernetes.md) for how pause and checkpoint restore differ
 underneath. A Helm chart deploys the platform itself onto a cluster. Both binaries expose
-Prometheus metrics on a listener separate from the API; see
-[Metrics](docs/observability.md). Distributed tracing is not implemented. Hosted tenant provisioning remains a future
+Prometheus metrics on a listener separate from the API, and export W3C-context
+traces over OTLP; the trace of a Session survives the PostgreSQL job queue, NATS,
+and the Agent container. See [Metrics and tracing](docs/observability.md). Hosted tenant provisioning remains a future
 milestone.

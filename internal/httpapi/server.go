@@ -25,6 +25,7 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/oidc"
 	"github.com/bjo4/multiplayer-agents/internal/secretbox"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
@@ -43,6 +44,9 @@ type Server struct {
 	secrets  *secretbox.Box
 	registry *metrics.Registry
 	metrics  *serverMetrics
+	// tracer is nil when no OTLP endpoint is configured; every method on it
+	// tolerates that, so handlers do not test for it.
+	tracer *tracing.Tracer
 	// oidc is nil when single sign-on is not configured.
 	oidc *oidc.Provider
 }
@@ -50,7 +54,7 @@ type Server struct {
 // New builds the API. The registry is owned by the caller so that the broker,
 // which is constructed first, reports into the same scrape; passing nil creates
 // a private one, which is what tests want.
-func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger, registry *metrics.Registry) (*Server, error) {
+func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, cfg config.Config, logger *slog.Logger, registry *metrics.Registry, tracer *tracing.Tracer) (*Server, error) {
 	var secrets *secretbox.Box
 	var err error
 	if cfg.SecretKey == "" {
@@ -69,7 +73,7 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 	server := &Server{
 		store: st, broker: eventBroker, objects: objects, secrets: secrets,
 		config: cfg, log: logger, mux: http.NewServeMux(),
-		registry: registry, metrics: newServerMetrics(registry),
+		registry: registry, metrics: newServerMetrics(registry), tracer: tracer,
 	}
 	oidcConfig := oidc.Config{
 		Issuer:         cfg.OIDC.Issuer,
@@ -95,9 +99,10 @@ func New(st store.Store, eventBroker broker.Broker, objects objectstore.Store, c
 }
 
 // Handler builds the request chain. instrument sits outside recoverer so a
-// handler that panics is still counted, with the 500 the recoverer writes.
+// handler that panics is still counted, with the 500 the recoverer writes, and
+// traced sits inside instrument so both read the same response recorder.
 func (s *Server) Handler() http.Handler {
-	return s.egressProxy(s.withHeaders(s.instrument(s.recoverer(s.mux))))
+	return s.egressProxy(s.withHeaders(s.instrument(s.traced(s.recoverer(s.mux)))))
 }
 
 func (s *Server) routes() {
@@ -186,7 +191,8 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				s.log.Error("request panic", "panic", recovered, "path", r.URL.Path)
+				s.log.ErrorContext(r.Context(), "request panic",
+					"panic", recovered, "path", r.URL.Path)
 				writeError(w, http.StatusInternalServerError, "internal_error", "An internal error occurred.")
 			}
 		}()
@@ -727,6 +733,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		State: domain.SessionQueued, Version: 1, Input: input.Input,
 		ParentSessionID: input.ParentSessionID, CheckpointID: input.CheckpointID,
 		CreatedAt: now, UpdatedAt: now,
+		// Kept so the Worker that eventually claims this Session continues the
+		// trace of the request that asked for it, across a poll that carries no
+		// header of its own.
+		TraceContext: tracing.Traceparent(r.Context()),
 	}
 	event := newEvent(session.ID, "session.created", domain.EventActor{Type: "user", ID: user.ID}, map[string]any{
 		"agentVersionId": agent.ID, "input": input.Input,

@@ -1,4 +1,6 @@
-# Metrics
+# Metrics and tracing
+
+## Metrics
 
 Both binaries expose Prometheus metrics at `/metrics`, on a listener of their
 own. `METRICS_ADDRESS` sets it and defaults to `:9090`; setting it empty closes
@@ -17,7 +19,7 @@ actually used here is narrow. What that costs is anything the platform does not
 need — quantile summaries, exemplars, native histograms, and cross-process
 aggregation are all absent.
 
-## Cardinality
+### Cardinality
 
 Every label value is drawn from a fixed set. Nothing tenant-scoped is ever a
 label: no organization, workspace, Session, Agent, or MCP server identifier, and
@@ -32,7 +34,7 @@ random URLs cannot grow the exporter. Underneath that, every metric is capped at
 `metrics_series_dropped_total{metric}`. A non-zero value there is a bug in the
 instrumentation, not a capacity problem.
 
-## Control Plane
+### Control Plane
 
 | Metric | Type | Labels |
 | --- | --- | --- |
@@ -66,7 +68,7 @@ bury every real latency signal in the same histogram. Their lifetimes are in
 `agent_session_duration_seconds` measures from creation, not from the start of
 execution: time a Session spent queued is time a user waited too.
 
-## Worker
+### Worker
 
 | Metric | Type | Labels |
 | --- | --- | --- |
@@ -87,7 +89,7 @@ through before an Agent does anything.
 Both binaries also expose `go_goroutines`, `go_memory_heap_objects_bytes`,
 `go_memory_total_bytes`, `go_gc_cycles_total`, and `go_gc_cpu_seconds_total`.
 
-## What to watch
+### What to watch
 
 **`broker_deliveries_dropped_total`.** The broker hands a message to a
 subscriber's channel and moves on if that channel is full. It has always done
@@ -113,7 +115,7 @@ sustained rate is worth reading the audit log over.
 **`metrics_series_dropped_total`.** Always zero. If it is not, instrumentation
 is passing an unbounded label and the affected metric is now incomplete.
 
-## Token accounting
+### Token accounting
 
 `model_gateway_tokens_total` reads the `usage` block an OpenAI-compatible
 provider returns. It is incomplete by design in one case: a streamed completion
@@ -127,7 +129,7 @@ a bill.
 A response that carries no `usage` block does not move the counter, rather than
 adding a zero that would read as a completion that cost nothing.
 
-## Scraping
+### Scraping
 
 Under Compose the endpoints are published on `METRICS_PORT` (9090, Control
 Plane) and `WORKER_METRICS_PORT` (9091, Worker).
@@ -141,3 +143,73 @@ and passes an empty `METRICS_ADDRESS`, which closes the listener.
 
 Nothing here is authenticated. Reach it over the cluster network or a private
 interface; do not route it through the public ingress.
+
+## Tracing
+
+Both binaries speak W3C trace context and export over OTLP/HTTP with a JSON
+payload. `OTEL_EXPORTER_OTLP_ENDPOINT` turns it on — an OTLP/HTTP base such as
+`http://tempo:4318` — and empty, the default, disables it: no spans are started
+and nothing is exported. `OTEL_TRACES_SAMPLER_ARG` is the head sampling
+probability and `OTEL_SERVICE_NAME` names the service in the trace. The
+variable names are the OpenTelemetry ones even though the implementation is
+not the SDK, so a collector is configured the way its documentation says.
+
+As with the metrics registry, this is hand-written rather than built on the
+SDK. What that costs is the rest of what the SDK does: no automatic
+instrumentation, no tail sampling, no span links or events, no baggage, and no
+`tracestate`. Spans are placed by hand at the boundaries that cross a process.
+
+### What is propagated
+
+**HTTP, in and out.** Every API request becomes a server span named by its mux
+pattern, and the model gateway, the model catalog, and MCP calls over HTTP and
+SSE become client spans with the context injected.
+
+**The PostgreSQL job queue.** A Worker is not addressable — it polls — so there
+is no request in flight to carry a header when a Session is handed over. The
+traceparent of the request that created the Session is stored on its row and
+the Worker continues that trace when it claims the job. This is what makes the
+time a Session spent queued attributable to the request that queued it. The
+stdio MCP queue does the same, inside the sealed envelope it already carries.
+
+**NATS.** Events and commands travel with the traceparent in a NATS header
+rather than in the payload, so nothing is added to the contracts a tenant
+reads. On the receiving side the delivery is recorded as a `broker.deliver`
+span: the subscriber hands messages to a channel rather than a call stack, so
+there is no span to nest under, and a hop of its own is what makes a jump
+between Control Plane instances visible.
+
+**The Agent container.** Both runtime providers set `TRACEPARENT` in the Agent
+environment, and the Python SDK sends it on every call back to the Control
+Plane, so an Agent's model calls and tool calls join their Session's trace
+rather than appearing as unrelated traffic.
+
+### Sampling
+
+The decision is made once, at the root, and carried in the traceparent flags.
+Any process continuing a trace honours the decision it was given rather than
+re-deciding, because a process that decided differently would produce a trace
+with holes in it — worse than not sampling it at all.
+
+### What is not in a span
+
+The same rule as the metric labels: nothing tenant-scoped that would grow
+without bound. Span names are route patterns, never paths. Attributes carry
+Session, organization, Agent and Runner identifiers where they are the thing
+an operator searches by, but never a model provider's identity, an MCP server's
+endpoint, an egress destination, or any request or response body.
+
+### Log correlation
+
+Both binaries wrap their JSON log handler so a line logged with a request
+context carries a `traceId`. Only slog's `*Context` methods carry a context, so
+a call site using `Info` rather than `InfoContext` is uncorrelated; that is a
+property of slog rather than something the wrapper can work around.
+
+### Failure behaviour
+
+Instrumentation must never be why a process dies or a request stalls. Finished
+spans go to a bounded queue and are dropped, with a log line, when a collector
+cannot keep up; exports are not retried, because a batch is already stale by
+the time one fails and a retry queue would compete with the spans still being
+produced. Both binaries flush what they have at shutdown.

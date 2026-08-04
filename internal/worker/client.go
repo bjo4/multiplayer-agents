@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 )
 
 var ErrNoJob = errors.New("no runtime job available")
@@ -53,6 +54,9 @@ func (c *Client) requestWith(ctx context.Context, client *http.Client, method, p
 	if input != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	// Whatever trace the Worker is currently continuing — a claimed Session or
+	// a claimed tool call — reaches the Control Plane on every report about it.
+	tracing.Inject(ctx, request.Header)
 	response, err := client.Do(request)
 	if err != nil {
 		return err

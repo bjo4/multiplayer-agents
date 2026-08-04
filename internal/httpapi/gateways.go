@@ -15,6 +15,7 @@ import (
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 	"github.com/google/uuid"
 )
 
@@ -163,7 +164,9 @@ func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream.Header.Set("Authorization", "Bearer "+string(apiKey))
 	upstream.Header.Set("Accept", "application/json")
+	_, finish := s.startClientSpan(r.Context(), "model.catalog", upstream)
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(upstream)
+	finish(response, err)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "provider_error", "The provider model catalog request failed.")
 		return
@@ -477,8 +480,16 @@ func (s *Server) agentModelCompletion(w http.ResponseWriter, r *http.Request) {
 	upstream.Header.Set("Authorization", "Bearer "+string(apiKey))
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Accept", r.Header.Get("Accept"))
+	// The model call is usually the longest thing in a Session trace, so it is
+	// worth a span of its own. The provider identity is not an attribute: it is
+	// tenant data, and a trace backend indexes attributes the same way a metric
+	// indexes labels.
+	span, finish := s.startClientSpan(r.Context(), "model.completion", upstream,
+		append(sessionAttributes(session.ID, session.OrganizationID),
+			tracing.String("agent_platform.model.binding", bindingName))...)
 	started := time.Now()
 	response, err := (&http.Client{Timeout: 10 * time.Minute}).Do(upstream)
+	finish(response, err)
 	if err != nil {
 		s.metrics.gateway.With("unreachable").Inc()
 		s.metrics.gatewayTime.With().Observe(time.Since(started).Seconds())
@@ -513,6 +524,7 @@ func (s *Server) agentModelCompletion(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
 	}
+	span.SetAttributes(tracing.String("agent_platform.model.result", result))
 	s.metrics.gateway.With(result).Inc()
 	s.metrics.gatewayTime.With().Observe(time.Since(started).Seconds())
 	payload, _ := json.Marshal(map[string]any{

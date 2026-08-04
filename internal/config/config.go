@@ -31,6 +31,18 @@ type Config struct {
 	ObjectLocalDir   string
 	SecretKey        string
 	OIDC             OIDC
+	Tracing          Tracing
+}
+
+// Tracing configures span export. The environment variable names are the
+// OpenTelemetry ones even though the implementation is not the SDK: an operator
+// configuring a collector should not have to learn a second vocabulary.
+type Tracing struct {
+	// Endpoint is the OTLP/HTTP base, such as http://tempo:4318. Empty disables
+	// tracing: no spans are started and nothing is exported.
+	Endpoint    string
+	ServiceName string
+	SampleRatio float64
 }
 
 // OIDC is installation-level trust configuration. It decides who may
@@ -67,6 +79,11 @@ func Load() (Config, error) {
 		ObjectSecure:     envBool("OBJECT_STORE_SECURE", false),
 		ObjectLocalDir:   env("OBJECT_STORE_LOCAL_DIR", "data/objects"),
 		SecretKey:        os.Getenv("SECRET_ENCRYPTION_KEY"),
+		Tracing: Tracing{
+			Endpoint:    strings.TrimRight(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "/"),
+			ServiceName: env("OTEL_SERVICE_NAME", "agent-platform-control-plane"),
+			SampleRatio: envFloat("OTEL_TRACES_SAMPLER_ARG", 1),
+		},
 		OIDC: OIDC{
 			Issuer:         strings.TrimRight(os.Getenv("OIDC_ISSUER"), "/"),
 			ClientID:       os.Getenv("OIDC_CLIENT_ID"),
@@ -120,6 +137,20 @@ func envOptional(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// envFloat is used for the sampling ratio, where an unparseable value must not
+// silently become "sample nothing".
+func envFloat(key string, fallback float64) float64 {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || parsed < 0 || parsed > 1 {
+		return fallback
+	}
+	return parsed
 }
 
 func envBool(key string, fallback bool) bool {

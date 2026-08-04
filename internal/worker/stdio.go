@@ -26,6 +26,9 @@ type StdioToolCall struct {
 	RequestID  string            `json:"requestId"`
 	Params     json.RawMessage   `json:"params"`
 	TimeoutSec int               `json:"timeoutSeconds"`
+	// TraceContext is the traceparent of the Agent request that asked for this
+	// tool call, so the container the Worker runs joins that trace.
+	TraceContext string `json:"traceContext,omitempty"`
 }
 
 // StdioLimits bound a tool container. MCP servers are not described by the

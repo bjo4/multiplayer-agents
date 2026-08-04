@@ -1,0 +1,14 @@
+-- Trace context for the runtime job queue.
+--
+-- Workers are not addressable: the Control Plane parks work in PostgreSQL and a
+-- worker picks it up whenever it next polls. That breaks a trace, because there
+-- is no request in flight to carry a traceparent header across the gap. The
+-- context therefore travels with the row, and the worker continues the trace it
+-- finds there.
+--
+-- W3C traceparent is a 55-character string of hex and dashes and carries no
+-- tenant data — an identifier for a trace, a span, and one flag byte. It is not
+-- a secret and is stored in the clear, unlike the request column beside it.
+-- The stdio MCP queue needs no column: its request is already a sealed envelope
+-- the Control Plane builds and opens, so the context travels inside that.
+ALTER TABLE sessions ADD COLUMN trace_context text NOT NULL DEFAULT '';
