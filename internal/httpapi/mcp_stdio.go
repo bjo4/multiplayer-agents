@@ -11,6 +11,7 @@ import (
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 	"github.com/google/uuid"
 )
 
@@ -53,6 +54,10 @@ type MCPExecRequest struct {
 	RequestID  string          `json:"requestId"`
 	Params     json.RawMessage `json:"params"`
 	TimeoutSec int             `json:"timeoutSeconds"`
+	// TraceContext continues the caller's trace across the queue. It rides in
+	// the sealed envelope rather than a column of its own because the envelope
+	// already exists and is opened by the same code that writes it.
+	TraceContext string `json:"traceContext,omitempty"`
 }
 
 // MCPExecResult is what the worker reports back.
@@ -96,16 +101,17 @@ func (s *Server) callMCPOverStdio(
 
 	execID := uuid.NewString()
 	payload, err := json.Marshal(MCPExecRequest{
-		ID:         execID,
-		SessionID:  session.ID,
-		ServerID:   server.ID,
-		Image:      server.Image,
-		Command:    server.Command,
-		Env:        env,
-		ProxyToken: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
-		RequestID:  requestID,
-		Params:     params,
-		TimeoutSec: int(mcpCallTimeout / time.Second),
+		ID:           execID,
+		SessionID:    session.ID,
+		ServerID:     server.ID,
+		Image:        server.Image,
+		Command:      server.Command,
+		Env:          env,
+		ProxyToken:   strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
+		RequestID:    requestID,
+		Params:       params,
+		TimeoutSec:   int(mcpCallTimeout / time.Second),
+		TraceContext: tracing.Traceparent(r.Context()),
 	})
 	if err != nil {
 		return nil, errors.New("The MCP tool call could not be encoded.")

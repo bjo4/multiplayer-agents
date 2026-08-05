@@ -112,6 +112,14 @@ spec:
             # port, so metrics cannot leak onto the tenant-facing address.
             - name: METRICS_ADDRESS
               value: {{ if .Values.metrics.enabled }}":{{ .Values.metrics.port }}"{{ else }}""{{ end }}
+            {{- if .Values.tracing.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: agent-platform-control-plane
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ .Values.tracing.sampleRatio | quote }}
+            {{- end }}
             {{- if .Values.postgresql.bundled }}
             - name: POSTGRES_PASSWORD
               valueFrom:

@@ -305,6 +305,11 @@ type Session struct {
 	LeaseExpiresAt   *time.Time      `json:"leaseExpiresAt,omitempty"`
 	CreatedAt        time.Time       `json:"createdAt"`
 	UpdatedAt        time.Time       `json:"updatedAt"`
+	// TraceContext is the W3C traceparent of the request that created the
+	// Session, kept so a Worker claiming it later can continue that trace. It is
+	// never serialized with a Session: the API contract does not carry it, and a
+	// Worker receives it on the RuntimeJob instead.
+	TraceContext string `json:"-"`
 }
 
 // SessionModelSelection is a mutable runtime override for one immutable
@@ -355,6 +360,9 @@ type RuntimeJob struct {
 	Secrets    []RuntimeSecret    `json:"secrets,omitempty"`
 	Checkpoint *RuntimeCheckpoint `json:"checkpoint,omitempty"`
 	Recovered  bool               `json:"recovered,omitempty"`
+	// TraceContext continues the trace of whoever created the Session across the
+	// poll that handed this job over.
+	TraceContext string `json:"traceContext,omitempty"`
 }
 
 type RuntimeSecret struct {

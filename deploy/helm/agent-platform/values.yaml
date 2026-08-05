@@ -41,6 +41,15 @@ metrics:
   # annotations. Harmless where a ServiceMonitor is used instead.
   podAnnotations: true
 
+# Distributed tracing. Empty endpoint disables it, which is the default: spans
+# are not started and nothing is exported. Point it at an OTLP/HTTP collector,
+# such as http://tempo.observability:4318.
+tracing:
+  otlpEndpoint: ""
+  # Head sampling probability, 0 to 1. A trace that arrives already sampled
+  # keeps that decision, so a partial trace is never produced.
+  sampleRatio: 1
+
 controlPlane:
   # The Control Plane is stateless; see docs/high-availability.md before
   # raising this, since it requires shared PostgreSQL, NATS, and object store.

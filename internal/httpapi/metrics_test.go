@@ -22,7 +22,7 @@ func metricsServer(t *testing.T) *Server {
 		t.Fatalf("object store: %v", err)
 	}
 	server, err := New(store.NewMemory(), broker.NewMemory(), objects,
-		config.Config{}, slog.New(slog.DiscardHandler), nil)
+		config.Config{}, slog.New(slog.DiscardHandler), nil, nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

@@ -17,10 +17,12 @@ import (
 	"github.com/bjo4/multiplayer-agents/internal/migrate"
 	"github.com/bjo4/multiplayer-agents/internal/objectstore"
 	"github.com/bjo4/multiplayer-agents/internal/store"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	// Wrapped so any line logged with a request context carries its trace id.
+	logger := slog.New(tracing.WrapLogHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("load configuration", "error", err)
@@ -50,6 +52,11 @@ func main() {
 	registry := metrics.NewRegistry()
 	metrics.AddGoRuntimeCollector(registry)
 	brokerMetrics := broker.NewMetrics(registry)
+	tracer := tracing.New(tracing.Config{
+		Endpoint:    cfg.Tracing.Endpoint,
+		ServiceName: cfg.Tracing.ServiceName,
+		SampleRatio: cfg.Tracing.SampleRatio,
+	}, logger)
 
 	var eventBroker broker.Broker
 	if cfg.NATSURL == "" {
@@ -64,6 +71,7 @@ func main() {
 			os.Exit(1)
 		}
 		natsBroker.SetMetrics(brokerMetrics)
+		natsBroker.SetTracer(tracer)
 		eventBroker = natsBroker
 	}
 	defer eventBroker.Close()
@@ -86,7 +94,7 @@ func main() {
 		objects = minioStore
 	}
 
-	api, err := httpapi.New(st, eventBroker, objects, cfg, logger, registry)
+	api, err := httpapi.New(st, eventBroker, objects, cfg, logger, registry, tracer)
 	if err != nil {
 		logger.Error("initialize API", "error", err)
 		os.Exit(1)
@@ -110,4 +118,7 @@ func main() {
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
 	metrics.Shutdown(shutdownCtx, metricsServer)
+	// Flushed after the listener stops, so the spans describing the requests
+	// that were in flight at shutdown are the ones that make it out.
+	tracer.Shutdown(shutdownCtx)
 }

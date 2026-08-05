@@ -72,6 +72,11 @@ services:
       OBJECT_STORE_BUCKET: agent-platform
       OBJECT_STORE_SECURE: "false"
       METRICS_ADDRESS: :9090
+      # Empty disables tracing. Point it at an OTLP/HTTP collector, such as
+      # http://tempo:4318, to turn it on; see docs/observability.md.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: agent-platform-control-plane
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1}
     # Published so metrics can be scraped locally. The endpoint is on its own
     # port, never on the API port, so publishing one does not expose the other.
     ports:
@@ -148,6 +153,9 @@ services:
       RUNNER_ID: ${RUNNER_ID:-local-docker}
       RUNTIME_NETWORK: agent-platform-runtime
       METRICS_ADDRESS: :9090
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: agent-platform-runtime-worker
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1}
       MAX_CONCURRENT_SESSIONS: ${MAX_CONCURRENT_SESSIONS:-4}
     # The Worker serves nothing else; this is only so it can be scraped.
     ports:
@@ -210,6 +218,29 @@ services:
     # The Control Plane still reaches it by service name on the control network.
     ports:
       - "${MOCK_HTTP_PORT:-8001}:8000"
+    restart: unless-stopped
+    profiles: ["e2e"]
+    networks: [control]
+
+  # A stub OTLP collector for the end-to-end suite. It keeps exported spans in
+  # memory so a flow can assert that one trace crossed several processes.
+  trace-collector:
+    image: python:3.13-alpine
+    command: ["python", "/srv/trace_collector.py"]
+    volumes:
+      - ./test/e2e:/srv:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:4318/spans', timeout=3)
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Published so the flow, which runs on the host, can read what was exported.
+    ports:
+      - "${TRACE_COLLECTOR_PORT:-4318}:4318"
     restart: unless-stopped
     profiles: ["e2e"]
     networks: [control]

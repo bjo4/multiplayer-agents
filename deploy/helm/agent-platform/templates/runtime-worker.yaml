@@ -131,6 +131,14 @@ spec:
           env:
             - name: METRICS_ADDRESS
               value: {{ if .Values.metrics.enabled }}":{{ .Values.metrics.port }}"{{ else }}""{{ end }}
+            {{- if .Values.tracing.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.tracing.otlpEndpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: agent-platform-runtime-worker
+            - name: OTEL_TRACES_SAMPLER_ARG
+              value: {{ .Values.tracing.sampleRatio | quote }}
+            {{- end }}
             # No Docker socket: Sessions are Pods, created through the cluster
             # API with the worker's own service account.
             - name: RUNTIME_PROVIDER

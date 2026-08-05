@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bjo4/multiplayer-agents/internal/domain"
+	"github.com/bjo4/multiplayer-agents/internal/tracing"
 	"github.com/google/uuid"
 )
 
@@ -138,16 +139,25 @@ func (s *Server) agentMCPToolCall(w http.ResponseWriter, r *http.Request) {
 		domain.EventActor{Type: "system"}, started, "")
 
 	dispatched := time.Now()
+	// One span for the call whatever the transport, so a slow tool reads the
+	// same way whether it is an HTTP server or a container the Worker ran.
+	callCtx, callSpan := s.tracer.Start(r.Context(), "mcp.tools/call", tracing.KindClient,
+		append(sessionAttributes(session.ID, session.OrganizationID),
+			tracing.String("mcp.transport", server.Transport),
+			tracing.String("mcp.tool.name", toolName))...)
+	r = r.WithContext(callCtx)
 	var rpcResponse map[string]any
 	var callErr error
 	switch server.Transport {
 	case "stdio":
 		rpcResponse, callErr = s.callMCPOverStdio(r, session, server, credential, requestID, toolName, input.Arguments)
 	case "sse":
-		rpcResponse, callErr = callMCPOverSSE(r.Context(), server, credential, requestID, callPayload)
+		rpcResponse, callErr = callMCPOverSSE(callCtx, server, credential, requestID, callPayload)
 	default:
-		rpcResponse, callErr = callMCPOverHTTP(r.Context(), server, credential, callPayload)
+		rpcResponse, callErr = callMCPOverHTTP(callCtx, server, credential, callPayload)
 	}
+	callSpan.RecordError(callErr)
+	callSpan.End()
 	s.metrics.mcpTime.With(server.Transport).Observe(time.Since(dispatched).Seconds())
 	if callErr != nil {
 		s.metrics.mcpCalls.With(server.Transport, "error").Inc()
@@ -219,6 +229,7 @@ func callMCPOverHTTP(ctx context.Context, server domain.MCPServer, credential, p
 	upstream.Header.Set("Content-Type", "application/json")
 	upstream.Header.Set("Accept", "application/json")
 	applyMCPCredential(upstream, credential)
+	tracing.Inject(ctx, upstream.Header)
 
 	response, err := (&http.Client{Timeout: mcpCallTimeout}).Do(upstream)
 	if err != nil {
@@ -271,6 +282,7 @@ func callMCPOverSSE(ctx context.Context, server domain.MCPServer, credential []b
 	stream.Header.Set("Accept", "text/event-stream")
 	stream.Header.Set("Cache-Control", "no-cache")
 	applyMCPCredential(stream, credential)
+	tracing.Inject(ctx, stream.Header)
 
 	// No client timeout: the stream is long-lived and bounded by ctx instead.
 	response, err := (&http.Client{}).Do(stream)
@@ -329,6 +341,7 @@ func postMCPMessage(ctx context.Context, target string, credential, payload []by
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
+	tracing.Inject(ctx, request.Header)
 	applyMCPCredential(request, credential)
 
 	response, err := (&http.Client{Timeout: mcpCallTimeout}).Do(request)

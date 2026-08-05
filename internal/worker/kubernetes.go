@@ -187,6 +187,9 @@ func (k *Kubernetes) podSpec(job domain.RuntimeJob, hasSecret bool) map[string]a
 		kubeEnv("AGENT_PLATFORM_MODEL_URL",
 			modelControlURL(k.ControlURL)+"/agent/v1/sessions/"+sessionID+"/models"),
 		kubeEnv("AGENT_PLATFORM_SESSION_INPUT", string(job.Session.Input)),
+		// TRACEPARENT is the conventional name for trace context in a process
+		// environment. Empty when tracing is off, which the SDK treats as absent.
+		kubeEnv("TRACEPARENT", job.TraceContext),
 		kubeEnv("HTTP_PROXY", proxyURL),
 		kubeEnv("HTTPS_PROXY", proxyURL),
 		kubeEnv("http_proxy", proxyURL),

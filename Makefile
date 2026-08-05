@@ -22,7 +22,8 @@ sample:
 E2E_ENV = OIDC_ISSUER=http://agent-platform-model-mock:8000 \
           OIDC_CLIENT_ID=agent-platform-e2e \
           OIDC_CLIENT_SECRET=e2e-oidc-client-secret \
-          OIDC_ALLOW_INSECURE_ISSUER=true
+          OIDC_ALLOW_INSECURE_ISSUER=true \
+          OTEL_EXPORTER_OTLP_ENDPOINT=http://trace-collector:4318
 
 # Brings up the stack together with the end-to-end mock Provider, seeds the
 # fixture organization, and runs every flow. Pass FLOWS="session_flow" to run a

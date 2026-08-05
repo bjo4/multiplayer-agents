@@ -692,7 +692,8 @@ func (m *Memory) ClaimRuntimeJob(_ context.Context, workerID, runnerID string, l
 		return domain.RuntimeJob{}, err
 	}
 	m.agentTokens[selected.ID] = auth.TokenHash(token)
-	return domain.RuntimeJob{Session: *selected, Agent: agent, AgentToken: token}, nil
+	return domain.RuntimeJob{Session: *selected, Agent: agent, AgentToken: token,
+		TraceContext: selected.TraceContext}, nil
 }
 
 func (m *Memory) RecoverRuntimeJob(_ context.Context, workerID, runnerID string, leaseUntil time.Time) (domain.RuntimeJob, error) {
@@ -719,6 +720,7 @@ func (m *Memory) RecoverRuntimeJob(_ context.Context, workerID, runnerID string,
 	m.sessions[selected.ID] = *selected
 	return domain.RuntimeJob{
 		Session: *selected, Agent: m.agents[selected.AgentVersionID], Recovered: true,
+		TraceContext: selected.TraceContext,
 	}, nil
 }
 

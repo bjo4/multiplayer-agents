@@ -156,6 +156,9 @@ chown "$OWNER" /workspace/.agent-platform /workspace/.agent-platform/checkpoint`
 		"--env", "AGENT_PLATFORM_AGENT_URL=" + strings.TrimRight(d.ControlURL, "/") + "/agent/v1/sessions/" + job.Session.ID + "/connect",
 		"--env", "AGENT_PLATFORM_MODEL_URL=" + modelControlURL(d.ControlURL) + "/agent/v1/sessions/" + job.Session.ID + "/models",
 		"--env", "AGENT_PLATFORM_SESSION_INPUT=" + string(job.Session.Input),
+		// TRACEPARENT is the conventional name for trace context in a process
+		// environment. Empty when tracing is off, which the SDK treats as absent.
+		"--env", "TRACEPARENT=" + job.TraceContext,
 		"--env", "HTTP_PROXY=" + proxyURL,
 		"--env", "HTTPS_PROXY=" + proxyURL,
 		"--env", "http_proxy=" + proxyURL,
